@@ -14,7 +14,7 @@ src/
 ├── frontend/factory-com 工厂通讯（uni-app 单工程：管理员 H5 上位机 + 安卓客户端 App）
 ├── frontend/leadapp    获客查询 Agent（Python FastAPI + Playwright，已打包为 Electron 桌面应用）
 └── kernel/             W 语言生态
-    ├── assemble        W 语言编译器（C++ 种子 → 纯 W 自举）
+ │   ├── compiler        W 语言编译器（C++ 种子 → 纯 W 自举）
     ├── os              WOS 操作系统内核（W 实现）
     ├── wdb             W 语言调试器（CDB 对标，W 实现，跨平台）
     └── wit             W 版 git（对象格式兼容）
@@ -53,7 +53,7 @@ src/
 
 - **kernel/compiler**：W 系统级语言编译器。C++ 种子实现 → 编译 `src_w/frontend/parser.w`
   得纯 W 版 → 自举固定点校验，产物 `output/kernel/wlang_bootstrap.exe`；
-  统一平铺标准库（16 个 .w + 1 个跨平台 C shim，无 linux/win32/native 子目录）；
+  统一平铺标准库（21 个 .w + 1 个跨平台 C shim，无 linux/win32/native 子目录）；
   已支持**内存安全**（边界+空指针+unsafe 块）、**保守式标记清除 GC**、
   **异常**（setjmp/longjmp + 错误码系统）、**并发**（goroutine + channel + mutex + WaitGroup）。
 

@@ -14,10 +14,15 @@ e:/project/
 │   │   ├── stock_server/   股票服务（C++20）
 │   │   ├── language_server/语言服务（C++20）
 │   │   └── meal_server/    餐品服务（C++20）
-│   └── frontend/       前端应用
-│       ├── assistant/      PC 助手（Qt6）
-│       ├── factory-com/ 工厂通讯（uni-app）
-│       └── leadapp/       获客 Agent（Python FastAPI + Electron）
+│   ├── frontend/       前端应用
+│   │   ├── assistant/      PC 助手（Qt6）
+│   │   ├── factory-com/ 工厂通讯（uni-app）
+│   │   └── leadapp/       获客 Agent（Python FastAPI + Electron）
+│   └── kernel/         W 语言生态
+│       ├── compiler/    W 语言编译器（C++ 种子 → 纯 W 自举）
+│       ├── os/          WOS 操作系统内核（W 实现）
+│       ├── wdb/         W 语言调试器（CDB 对标）
+│       └── wit/          W 版 git（对象格式兼容）
 ├── script/              构建/部署脚本
 │   ├── backend/
 │   ├── frontend/

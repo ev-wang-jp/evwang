@@ -22,8 +22,10 @@ C++20 / 复用主服务 http/net/util/db/auth 通用层源码 / CMake 构建。
 客户端 ──▶ main_server :80（/api/v1/meal/*）──▶ 透传 ──▶ meal_server :8002
                                                            │
                                                            └── db::Engine（db/meal/）
-                                                               ├── users       ← 登录用户身份
-                                                               └── meal_dishes ← 菜品
+                                                               ├── users           ← 登录用户身份
+                                                               ├── meal_dishes     ← 菜品
+                                                               ├── meal_ingredients ← 用料库
+                                                               └── meal_seasonings ← 调料库
 ```
 
 端口由 `config.conf` 的 `http.meal_port` 决定，改一处两端生效。
@@ -41,8 +43,9 @@ Web 上传时**启动命令留空**即可（端口与密钥自动从 `config.con
 ## 4. 数据库表（db/meal，3 张业务表）
 
 数据库目录 `<data_root>/db/meal`，与主服务 / 股票 / 语言服务数据互不干扰。
-`db::Engine::bootstrapSchema()` 自动建 `users` 表；业务表 `meal_dishes` 在
-`ensureSchema()` 里按需 `createTable`，并在首启（表空）时写入内置菜品种子。
+`db::Engine::bootstrapSchema()` 自动建 `users` 表；业务表 `meal_dishes` /
+`meal_ingredients` / `meal_seasonings` 在 `ensureSchema()` 里按需 `createTable`，
+并在首启（表空）时写入内置菜品种子。
 
 **表变更原则**（与主服务一致）：只追加列（给合理默认值）、只追加表；
 禁止重命名/删列/改类型/改唯一键。

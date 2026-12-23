@@ -31,10 +31,12 @@ src/kernel/
 │       └── init / shell / wnet / wcfg / wlog      ← 五个服务进程（.wosa 应用）
 │
 └── compiler/                    W 语言编译器（独立项目，见 kernel-assemble.md）
-    ├── runtime/                 C runtime (coro/gc/except)
-    ├── src/                     C++ 编译器前端 + 后端
- │   ├── src_w/                   W 自举编译器（前端+原生后端+flat/WOSA 写出器，单文件合并实现）
-    ├── stdlib/                  W 通用标准库（跨平台）
+    ├── src/                     C++ 编译器（前端 + 后端 + 优化 passes）
+    │   ├── frontend/            lexer / parser / ast / typecheck
+    │   ├── backend/             codegen（x86_64 / arm64_linux / c runtime）
+    │   └── passes/              优化 passes（cse / fold / inline / licm ...）
+    ├── src_w/                   W 自举编译器（parser.w）
+    ├── stdlib/                  W 通用标准库（21 个 .w + 1 个 C shim）
     └── test_wlang/              W 语言测试文件
 ```
 
