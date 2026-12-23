@@ -783,6 +783,30 @@ static std::string cStmt(Stmt* s, std::vector<std::unordered_map<std::string, Lo
             out += "/* mutex/wg stmt */;\n";
             break;
 
+        case StmtKind::AtomicStmt: {
+            std::string p = s->atomicPtr ? cExpr(s->atomicPtr.get(), scopes) : "NULL";
+            if (s->atomicSub == Stmt::FetchAdd) {
+                std::string d = s->atomicDelta ? cExpr(s->atomicDelta.get(), scopes) : "0";
+                out += "__sync_fetch_and_add((int64_t*)" + p + ", " + d + ");\n";
+            } else if (s->atomicSub == Stmt::Load) {
+                out += "(void)(*(int64_t*)" + p + ");\n";
+            } else if (s->atomicSub == Stmt::Store) {
+                std::string v = s->atomicDelta ? cExpr(s->atomicDelta.get(), scopes) : "0";
+                out += "*(int64_t*)" + p + " = " + v + ";\n";
+            }
+            break;
+        }
+
+        case StmtKind::YieldStmt:
+            out += "sched_yield();\n";
+            break;
+
+        case StmtKind::SleepStmt: {
+            std::string ms = s->sleepMs ? cExpr(s->sleepMs.get(), scopes) : "0";
+            out += "usleep((useconds_t)(" + ms + ") * 1000);\n";
+            break;
+        }
+
         default: break;
     }
     return out;

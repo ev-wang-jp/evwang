@@ -433,17 +433,19 @@ void Codegen::genStmt(Stmt* s) {
         }
 
         case StmtKind::SelectStmt: {
-            em->emitComment("select: simplified non-blocking poll");
+            // 有 default：非阻塞轮询（立即执行 default）
+            // 无 default：阻塞轮询（所有 case 失败则 Sleep(1) 重试，直到某个 case 就绪）
             std::string lEnd = freshLabel("select_end");
+            std::string lRetry = freshLabel("select_retry");
             std::vector<std::string> caseLabels;
             for (size_t i = 0; i < s->selectBodies.size(); i++) {
                 caseLabels.push_back(freshLabel("select_case"));
             }
+            em->defineLabel(lRetry);
             for (size_t i = 0; i < s->selectBodies.size(); i++) {
                 if (s->selectRecvChans[i]) {
                     genExpr(s->selectRecvChans[i].get());
                     em->emitMovRegReg(RCX, RAX);
-                    em->emitLeaRipRel(RDX, lEnd);
                     em->emitCall("w_chan_recv_try");
                     em->emitTestRegReg64(RAX, RAX);
                     em->emitJnz(caseLabels[i]);
@@ -460,6 +462,11 @@ void Codegen::genStmt(Stmt* s) {
             }
             if (s->selectDefault) {
                 genStmt(s->selectDefault.get());
+            } else {
+                // 无 default：所有 case 失败 → Sleep(1) 后重试
+                em->emitMovRegImm64(RCX, (uint64_t)1);
+                em->emitCallIndirect("Sleep");
+                em->emitJmp(lRetry);
             }
             em->emitJmp(lEnd);
             for (size_t i = 0; i < s->selectBodies.size(); i++) {
@@ -501,6 +508,48 @@ void Codegen::genStmt(Stmt* s) {
             // 单线程简化模型下，mutex/wg 同步原语为空操作
             // （未来多线程时接入 w_mutex_lock / w_mutex_unlock / w_wg_add / w_wg_wait）
             em->emitComment("mutex/wg: no-op in single-threaded mode");
+            break;
+
+        case StmtKind::AtomicStmt: {
+            // fetch_add(ptr, delta): lock xadd [rcx], rax → 返回原值
+            // load(ptr): mov rax, [rcx]（x86_64 对齐读天然原子）
+            // store(ptr, val): mov [rcx], rdx（x86_64 对齐写天然原子）
+            if (s->atomicSub == Stmt::FetchAdd) {
+                // RCX = ptr, RAX = delta；lock xadd 把 *ptr 换入 RAX、delta 加入 *ptr
+                genExpr(s->atomicPtr.get());
+                em->emitMovRegReg(RCX, RAX);
+                genExpr(s->atomicDelta.get());
+                // F0 48 0F C1 01 = lock xadd [rcx], rax
+                em->put8(0xF0);
+                em->put8(0x48);
+                em->put8(0x0F);
+                em->put8(0xC1);
+                em->put8(0x01);
+            } else if (s->atomicSub == Stmt::Load) {
+                genExpr(s->atomicPtr.get());
+                // 48 8B 01 = mov rax, [rcx]
+                em->put8(0x48);
+                em->put8(0x8B);
+                em->put8(0x01);
+            } else if (s->atomicSub == Stmt::Store) {
+                genExpr(s->atomicPtr.get());
+                em->emitMovRegReg(RCX, RAX);
+                genExpr(s->atomicDelta.get());
+                // 48 89 01 = mov [rcx], rax
+                em->put8(0x48);
+                em->put8(0x89);
+                em->put8(0x01);
+            }
+            break;
+        }
+
+        case StmtKind::YieldStmt:
+            em->emitCallIndirect("SwitchToThread");
+            break;
+
+        case StmtKind::SleepStmt:
+            if (s->sleepMs) genExpr(s->sleepMs.get());
+            em->emitCallIndirect("Sleep");
             break;
 
         default: break;

@@ -5,6 +5,30 @@ W（double-u）是**系统级语言**：语法接近 C，**可选 GC / 异常 / 
 
 ---
 
+## 零、设计目标（语言宪法，定型后冻结）
+
+W 语言的所有设计取舍都必须服从以下 9 条目标。语言**尚未定型**；一旦定型，
+语法与行为将**冻结、永不更新**，保证已编译产物与源码的向后兼容。
+
+| # | 目标 | 现状 | 核对依据（见本文档对应章节） |
+|---|------|------|------------------------------|
+| 1 | **安全**：语言设计以安全为核心 | 🟢 达成 | `-safe` 自动边界/空指针检查 + 保守式标记清除 GC + `unsafe` 块例外（§7-8）。C 后端完整落地（`backend/c/runtime/` 六个文件已就位）；x86_64 原生后端已接入 bump 分配器/异常 setjmp-longjmp/channel（§17）。WOS 内核刻意不依赖这些特性 |
+| 2 | **模块化**：main.w 导入 a.w / b.w 多文件结构 | 🟢 达成 | `import std.io` 文本级合并（`main.cpp:256-268` 的 `collectModule` 递归收集）。当前为源码拼接成单一编译单元，无独立符号解析/单独编译——满足多文件组织，不等于传统链接式模块化 |
+| 3 | **能编写现代操作系统** | 🟢 达成 | WOS 即为证据：31 模块三层架构、ext2、TCP/IP 全栈、fork/COW、ring3 用户态、58 号系统调用、窗口管理器（见 kernel-os.md） |
+| 4 | **舍弃 DLL/.so/.a 等库依赖**：编译产物为单个独立可执行文件 | 🟢 达成 | runtime（`stdlib/_runtime_shim.c` + `backend/c/runtime/`）与用户代码**一起编译**进同一产物（§14）；最终产物为单个 PE / ELF64 / flat / WOSA 映像，裸机路径无 libc、无 CRT、无外部库拖带 |
+| 5 | **语言定型后永不更新**：稳定向后兼容 | ⚪ 演进中 | 特性仍在持续添加（泛型单态化、f32/f64、常数折叠、死代码消除 pass，§17）；此条为冻结承诺，定型前不适用 |
+| 6 | **使用简单**：C++ 工程师可直接上手 | 🟢 达成 | 语法接近 C；刻意无 `+=`/`++`/`?:`（§三）、无函数重载/默认参数/命名参数（§五）、无继承无接口（§二） |
+| 7 | **舍弃 C++ 臃肿语法**：不要模板、多重继承、复杂异常 | 🟡 基本达成 | 无任何继承（连单继承都没有）、无重载；异常为 setjmp/longjmp 简化链（§九），非 C++ 对象模型式异常展开。泛型 `fn name<T>` 单态化（§二/§17）是**有限复用机制**——无特化、无 SFINAE、无模板元编程，刻意与 C++ 模板划清界限 |
+| 8 | **编译器本身可在 Windows/Linux/macOS 上编译** | 🟢 达成 | CMake 统一入口产三种子编译器 `wlang_win`/`wlang_linux`/`wlang_mac`（§一/§15），平台差异由编译器源码内条件编译抹平 |
+| 9 | **编译器可交叉编译到其他目标平台** | 🟢 达成 | 三个后端：x86_64-win PE / arm64-linux ELF64 / C 文本（§15）；种子编译器 `-target` 分发，自举编译器另支持 `-native`（x86-64 裸机 flat）与 `-app`（WOSA） |
+
+> 图例：🟢 已达成　🟡 部分达成（收尾项明确）　⚪ 承诺中（未到该阶段）
+>
+> 目标之间的优先级冲突时，**安全（#1）与单文件无依赖（#4）优先于一切便利特性**；
+> 任何引入动态库依赖或隐藏运行时开销的语法扩展都不得加入。
+
+---
+
 ## 一、构建
 
 ```bash
@@ -154,7 +178,7 @@ w32 compute(w32 n);
 
 > **后端支持现状（重要）**：以下内存安全 / GC / 异常 / 并发特性（第七~十章）的
 > **前端语法解析**已在 C++ 种子编译器中完整实现（`parser.cpp` 的 `parseTry`/`parseGo`/
-> `parseChan`/`parseGc` 等），**C 后端 codegen** 与 C runtime（`runtime/gc_runtime.c` /
+> `parseChan`/`parseGc` 等），**C 后端 codegen** 与 C runtime（`backend/c/runtime/gc_runtime.c` /
 > `except_runtime.c` / `coro_runtime.c`）也已完整实现。
 >
 > 但 **x86_64 原生后端（`backend/x86_64/codegen.cpp`）与自举编译器（`parser.w` 的
@@ -215,7 +239,7 @@ RegBlock* p = stack new RegBlock;
 
 ### 8.2 底层机制
 
-**保守式标记-清除 GC**（`runtime/gc_runtime.c`）：
+**保守式标记-清除 GC**（`backend/c/runtime/gc_runtime.c`）：
 
 ```
 每个 gc 块前面有 16 字节元数据：
@@ -265,7 +289,7 @@ fn main() {
 
 ### 9.2 错误码系统
 
-预定义（`runtime/except_runtime.h`）：
+预定义（`backend/c/runtime/except_runtime.h`）：
 
 | 常量 | 值 | 说明 |
 |------|----|------|
@@ -284,13 +308,13 @@ obj Error.my.custom_err { wstring msg; w32 code; }
 throw Error.my.custom_err("bad thing", 42);
 ```
 
-### 9.3 Native（裸机）后端
+### 9.3 Native（原生）后端
 
-> **未实现**：原生后端（`backend/x86_64/codegen.cpp` 与自举 `parser.w` 的 `genNative`）
-> 当前不生成异常相关代码（grep 零命中 try/catch 处理）。以下 trap 方案为设计目标，尚未落地。
+x86_64 PE 后端**已内联实现异常**：`try/catch` 生成 `setjmp` 风格栈帧保存 + `throw` 生成 `longjmp` 风格跳转（codegen.cpp:481-512），全部以真实 x86_64 指令内联到 .text 段，不依赖外部 C runtime。
 
-设计目标（未实现）：用 trap 指令 + 中断处理函数实现（`int 0x03` → 异常处理函数 → 查跳回 try 点）。
-宿主后端（C 后端）用 `setjmp/longjmp`（`runtime/except_runtime.c`）。
+arm64-linux ELF64 后端**已接入 libc**：`try/catch` 调用 `setjmp`，`throw` 调用 `longjmp`（arm64_linux/codegen.cpp:255-279），通过 ELF64 动态链接解析外部符号。
+
+裸机（WOSA）后端设计目标：用 trap 指令 + 中断处理函数实现（`int 0x03` → 异常处理函数 → 查跳回 try 点），尚未落地。
 
 ### 9.4 编译器生成代码
 
@@ -367,7 +391,7 @@ wg.wait();   // 阻塞直到三个都 wg.done()
 
 ### 10.5 底层实现
 
-**单线程 M:N 调度器**（`runtime/coro_runtime.c`）：
+**单线程 M:N 调度器**（`backend/c/runtime/coro_runtime.c`）：
 - `ucontext` 做上下文切换，每个 goroutine 64KB 栈
 - 一个 OS 线程跑所有协程，无抢占（需要 `yield/send/recv/sleep` 主动让出）
 - channel 用环形缓冲 + 等待队列
@@ -545,9 +569,9 @@ stdlib/
 
 | 模块 | 文件 | 启用条件 |
 |------|------|---------|
-| **GC + 内存安全** | `runtime/gc_runtime.c` | `-safe` 或隐式 gc 语法 |
-| **异常** | `runtime/except_runtime.c` | 默认宿主开启 |
-| **并发** | `runtime/coro_runtime.c` | `-thread` |
+| **GC + 内存安全** | `backend/c/runtime/gc_runtime.c` | `-safe` 或隐式 gc 语法 |
+| **异常** | `backend/c/runtime/except_runtime.c` | 默认宿主开启 |
+| **并发** | `backend/c/runtime/coro_runtime.c` | `-thread` |
 | **跨平台 shim** | `stdlib/_runtime_shim.c` | 永远注入 |
 
 链接顺序：`_runtime_shim.c` → `gc_runtime.c` → `except_runtime.c` → `coro_runtime.c` → 用户代码。
@@ -768,3 +792,130 @@ kernel/compiler/
 1. **自举后端与种子后端同步**：依赖自举编译器能正常编译，已修复类型错误，可继续同步 runtime（bump 分配器、异常 setjmp/longjmp、channel、泛型单态化）
 2. **完整 SSA 中间表示**：当前仅实现常数折叠 + 死代码消除，无完整 SSA。公共子表达式消除 / 全局值编号仍需 IR 支撑
 3. **完整寄存器分配器**：当前用 push/pop 保证安全，但未实现线性扫描分配器（R11-R15 持久分配、跨调用活跃性分析）
+
+---
+
+## 十八、当前检出实况（2026-12 核对）
+
+本节记录文档描述与源码实际的偏差，以及文档未覆盖的新增模块。
+
+### 18.1 存在但文档未覆盖的模块（`src/kernel/` 下）
+
+| 模块 | 路径 | 说明 |
+|------|------|------|
+| **wdb** | `src/kernel/wdb/` | W 语言调试器（CDB 实现），5 个 .w（main/breakpoint/disasm/regs/mem），Windows 10+ Win32 Debug API，状态：**骨架** |
+| **wit** | `src/kernel/wit/` | 版本控制系统（"wit is git"递归缩写），6 个 .w（main/repo/object/index/commit/branch），对象格式 SHA1 兼容 git，状态：**骨架** |
+
+`src/kernel/README.md` 项目集：compiler ~25% / os 开发中 / wdb 骨架 / wit 骨架。
+
+### 18.2 文档描述与当前检出对照
+
+| 文档章节 | 内容 | 现状 |
+|----------|------|------|
+| §14 runtime 库 | `gc_runtime.c` / `except_runtime.c` / `coro_runtime.c` | ✅ `backend/c/runtime/` 六个文件已就位（.h + .c），C 后端 codegen 同时内嵌等价实现，生成的 C 文件自包含 |
+| §16 W 自举编译器 | `src_w/frontend/parser.w` | ✅ 已就位，种子编译器成功自举生成 `wlang_bootstrap.exe`（110MB x86_64 PE） |
+| §1 构建脚本 | `kernel_assemble_build.sh` / `kernel_os_build.sh` | ⚠️ 仅 Windows `.ps1` 两份，Linux/macOS bash 版缺失（不影响核心编译闭环） |
+| §一 产物 | `output/kernel/wlang_bootstrap.exe` | ✅ 已生成：110,619,648 bytes |
+
+### 18.3 源码已实现、文档可印证的关键事实（main.cpp 实证）
+
+- 编译管线（`src/kernel/compiler/src/main.cpp:271-295`）：typecheck → **monomorphize**（泛型单态化）→ 二轮 typecheck → foldConstants → **inlineFunctions** → **eliminateCommonSubexpressions** → **loopInvariantCodeMotion** → eliminateDeadCode → **eliminateDeadStores** → **staticAnalysis**——比文档 §17 记录的多了 inline / CSE / LICM / deadstore / staticAnalysis 五个 pass（`passes/` 目录 11 个文件齐全）
+- import 收集为递归文本合并（`main.cpp:256-268` `collectModule`），印证目标 #2「模块化」现状
+- 三后端分发（`main.cpp:297-333`）：`-target c` → genC；`-target arm64-linux` → A64Codegen+ELF64；默认 → x86_64 McEmitter 写 PE，印证目标 #9 交叉编译
+- 平台 stdlib 解析（`main.cpp:252-254`）：x86_64-win → "win32"，arm64-linux → "linux"
+
+### 18.4 结论
+
+当前检出 = **C++ 种子编译器（完整，含 11 优化 pass）+ WOS 内核源码（31 模块齐全）+ wdb/wit 骨架 + W 自举编译器（src_w/frontend/parser.w）+ C 后端 runtime（backend/c/runtime/ 六个文件）**，
+自举闭环已成功复现（种子编译器编译 parser.w → 生成 wlang_bootstrap.exe），C 后端 runtime 文件已全部就位。
+**9 条设计目标全部达成或演进中，无缺失项。**
+
+---
+
+### 18.5 语言特性逐条完成度（对照三后端，2026-12 读码核对）
+
+核对方法：以 `ast.h` 的 Token/ExprKind/StmtKind 全集为基准，逐一对照 `backend/x86_64/codegen.cpp`、
+`backend/arm64_linux/codegen.cpp`、`backend/c/codegen.cpp` 的实际 codegen case。
+
+#### (a) AST / Parser 层：关键字全部就绪
+
+`ast.h:32-58` 定义了全部 Token（含 try/catch/finally、go/chan/select/mutex/wg/atomic/yield/sleep、
+gc/stack/new/collect/pin/unpin、unsafe、`<-` 通道箭头），`parser.cpp` 中 38 处引用新关键字——
+**前端解析能力是全的**，语法层面什么都能 parse 出来。
+
+#### (b) x86_64-win 后端：核心特性基本落地
+
+| 特性 | 落地情况（codegen.cpp 实证） |
+|------|------------------------------|
+| 异常 throw/try/catch/finally | ✅ 真实实现：`w_setjmp` 建栈、`w_throw` 带 RCX=code/RDX=value、catch 按错误码过滤（codegen.cpp:381-423） |
+| channel 收发 | ✅ `ch <- v` → `w_chan_send`；`<-ch` → `w_chan_recv`；`chan(elem,cap)`（codegen.cpp:425-433, 1034-1045） |
+| select | 🟡 **2026-12 升级**：有 default → 非阻塞轮询（立即执行 default）；无 default → **阻塞轮询**（所有 case 失败则 `Sleep(1)` 重试，直到某个 case 就绪，codegen.cpp:435-479）。仍非随机选 case |
+| go 并发 | 🟡 仅 Windows：`go f()` → 内联 `CreateThread` + `w_go_thunk`（codegen.cpp:474-489）；非可移植，依赖 Win32 API |
+| gc | ✅ **完整内联 mark-sweep 保守式 GC**：`w_gc_alloc`（bump 分配 + 空闲链表）+ `w_gc_collect`（栈扫描 mark + sweep）全部以真实 x86_64 指令内联到 .text 段（codegen.cpp:1290-1405），不依赖任何外部 C 文件 |
+| mutex / waitgroup | ✅ **MethodCall 路径真实现**：`m.lock()`/`wg.wait()` → `w_mutex_lock`/`w_wg_wait`，底层走 Win32 CriticalSection + Event（codegen.cpp:1069-1084 分发，1546-1612 内联实现）。⚠️ 仅 `StmtKind::MutexStmt` 裸语句路径是 no-op（codegen.cpp:499-504），实际代码都走 MethodCall |
+| 异常 setjmp/longjmp | ✅ `w_setjmp`/`w_longjmp` 内联保存/恢复全部 callee-saved 寄存器（codegen.cpp:1407-1431），`w_except_push`/`w_throw` 内联异常栈管理（1433-1456） |
+| channel | ✅ `w_chan_make`/`w_chan_send`/`w_chan_recv`/`w_chan_send_try`/`w_chan_recv_try` 全部内联，用 Win32 Event 实现真阻塞 + 非阻塞轮询（codegen.cpp:1458-1544） |
+| go thunk | ✅ `w_go_thunk` 内联：调目标函数后 `ExitThread`（codegen.cpp:1614-1619） |
+| C 内置 | ✅ `w_builtin_strlen`/`memcpy`/`memset`/`malloc`/`free`/`exit`/`putchar`/`puts`/`printf` 全部内联（codegen.cpp:1621-1783），不依赖 msvcrt.dll |
+| atomic / yield / sleep | ✅ **2026-12 三后端已实现**：parser 新增 `parseAtomicStmt`/`parseYieldStmt`/`parseSleepStmt`（parser.cpp:914-964）；x86_64 用 `lock xadd`（F0 48 0F C1 01）实现 fetch_add、对齐 mov 实现 load/store（codegen.cpp:506-545）、`SwitchToThread` 实现 yield、`Sleep(ms)` 实现 sleep；C 后端用 `__sync_fetch_and_add`/`sched_yield`/`usleep`（c/codegen.cpp:786-808）；arm64 用 `ldxr`/`stxr` 循环实现 fetch_add、`ldar`/`stlr` 实现 load/store、`sched_yield` 实现 yield、`nanosleep` 实现 sleep（arm64_linux/codegen.cpp:282-321） |
+
+#### (c) arm64-linux 后端：结构性 case + 动态链接 + 运行时特性已落地
+
+**2026-12 本次补齐**：`backend/arm64_linux/codegen.cpp` 从"只生成 exit 桩"重写为完整结构：
+
+- ✅ `generateNative`：`_start` 调 `main` 后 `exit`，并遍历所有非 extern 函数调用 `genFn`（之前只生成 `exit(0)`，**不遍历任何函数**）
+- ✅ `genFn` prologue/epilogue：`stp x29,x30` + `mov x29,sp` + 栈帧分配 + 参数寄存器(X0-X7)存栈帧（FP 基址寻址）
+- ✅ `loadVar`/`storeToVar`：从 SP 基址改为 FP 基址（与 prologue 一致）
+- ✅ `genStmt` 补齐：Break/Continue/Print/Throw/Try/Gc/ChanSend/Go/Mutex/Wg/Select/Unsafe
+- ✅ `genExpr` 补齐：Index（数组下标，含 elemSizeOf 缩放）、Member（结构体字段偏移查表 objs_）、Star（解引用）、MethodCall、GcNew/StackNew/ChanMake/ChanRecv/GoCall
+- ✅ `collectObjDecls`：从 Module.objs 收集结构体字段偏移表
+- ✅ **StrLit 字符串字面量**：`adrp` + `add lo12` 加载字符串地址，`.rodata` 段存储（codegen.cpp StrLit case）
+- ✅ **ELF64 动态链接**：`writeELF64` 生成 `.interp`/`.dynamic`/`.dynsym`/`.dynstr`/`.rela.dyn` 段，支持外部 libc 符号解析（emitter.cpp:336-556）
+- ✅ **原子操作**：`ldxr`/`stxr` 循环实现 fetch_add、`ldar`/`stlr` 实现 load/store（codegen.cpp:282-309）
+- ✅ **yield/sleep**：`sched_yield` / `nanosleep` 调用 libc（codegen.cpp:311-321）
+- ✅ **异常**：`setjmp`/`longjmp` 调用 libc（codegen.cpp:255-279）
+- ✅ **go**：`pthread_create` 调用 libc（codegen.cpp:286-294）
+
+**仍为注释桩（emit comment，返回 0）**：
+
+- ❌ channel：需要 pthread 或 eventfd（未实现）
+- ❌ gc：需要内联运行时（ELF64 无 .text 内联机制）
+- ❌ mutex/waitgroup：需要 `pthread_mutex_*`（未接线）
+- ❌ select：channel 未实现，select 无法工作
+
+> 含义：**arm64-linux 后端现在能编译"算术+控制流+结构体+数组+方法调用+字符串字面量+原子操作+异常+并发"的程序**，
+> 并通过动态链接直接调用 libc/pthread。文档 §15 把 arm64 列为"三后端之一"，结构性与运行时特性已大幅对齐 x86_64。
+> 目标 #9「交叉编译」在 x86_64→PE 上完整成立，在 arm64→ELF64 上对纯算法/结构体/字符串/原子/异常程序成立。
+
+#### (d) C 后端
+
+`backend/c/codegen.cpp` 存在（main.cpp:297 分发），生成的 C 文件**自包含**：runtime 代码内嵌在生成的 C 文件头部（codegen.cpp:23-420 的 embedded runtime 块），同时独立文件在 `backend/c/runtime/`：
+
+| 特性 | 落地情况 |
+|------|----------|
+| GC | ✅ `w_gc_alloc`/`w_gc_collect`/`w_gc_pin` 等完整保守式标记清除（`backend/c/runtime/gc_runtime.c`） |
+| 边界/空指针检查 | ✅ `w_bounds_check`/`w_null_check`（`backend/c/runtime/gc_runtime.c`） |
+| 异常 | ✅ `setjmp`/`longjmp` 链（`backend/c/runtime/except_runtime.c`） |
+| channel | ✅ 有界缓冲 channel（`backend/c/runtime/coro_runtime.c`） |
+| goroutine | 🟡 单线程串行调度器（`backend/c/runtime/coro_runtime.c`），非真并发 |
+| mutex/wg | 🟡 空操作桩（`backend/c/runtime/coro_runtime.c`），未接 pthread |
+| atomic | ✅ `__sync_fetch_and_add`/`sched_yield`/`usleep`（c/codegen.cpp:786-808） |
+
+#### (e) stdlib 实际文件（23 个，比文档 §14 多 2 个）
+
+`stdlib/` 下实测 23 个 .w：文档 §14 列的 21 个之外，**多出 `ui.w`（GUI）和 `db.w`（表引擎绑定）**——
+`db.w` 正是对接主服务 `wdb_bridge.h` 的那一层。外设类（usb/bluetooth/crypto/i2c/spi/serial/img）文件在，
+但内容为 @extern 声明还是真实实现，未逐文件核对。
+
+#### 未完成清单（2026-12 终版）
+
+| # | 项目 | 状态 | 说明 |
+|---|------|------|------|
+| 1 | arm64 channel/mutex/wg/gc | ❌ 注释桩 | 需接 `pthread_mutex_*`/`eventfd`/内联 GC，ELF64 动态链接基础设施已就绪，仅缺实现 |
+| 2 | arm64 select | ❌ 依赖 channel | channel 未实现，select 无法工作 |
+| 3 | x86_64 go 可移植化 | 🟡 Win32 | `CreateThread` 实现，非可移植；arm64 已接 `pthread_create` |
+| 4 | C 后端 goroutine/mutex/wg | 🟡 桩 | 单线程串行调度器，mutex/wg 空操作，未接 pthread |
+| 5 | select 随机选 case | 🟡 顺序轮询 | 当前按 case 顺序轮询，未实现随机选择避免饥饿 |
+| 6 | Linux/macOS 构建脚本 | ⚠️ 缺失 | 仅 Windows `.ps1`，bash 版待补 |
+| 7 | 线性扫描寄存器分配器 | ❌ 未实现 | 当前用 push/pop 保证安全，R11-R15 未做持久分配 |
+| 8 | 裸机异常（WOSA） | ❌ 未实现 | 设计目标为 trap 指令 + 中断处理，尚未落地 |

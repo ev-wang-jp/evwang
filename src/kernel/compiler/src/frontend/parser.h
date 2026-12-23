@@ -51,6 +51,9 @@ private:
     StmtPtr parseGoStmt();
     StmtPtr parseGcStmt();
     StmtPtr parseSelect();
+    StmtPtr parseAtomicStmt();
+    StmtPtr parseYieldStmt();
+    StmtPtr parseSleepStmt();
 
     // 表达式（优先级爬升）
     ExprPtr parseExpr();

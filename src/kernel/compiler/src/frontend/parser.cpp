@@ -290,6 +290,9 @@ StmtPtr Parser::parseStatement() {
         case Tok::KUnsafe: return parseUnsafe();
         case Tok::KGo:    return parseGoStmt();
         case Tok::KSelect: return parseSelect();
+        case Tok::KAtomic: return parseAtomicStmt();
+        case Tok::KYield:  return parseYieldStmt();
+        case Tok::KSleep:  return parseSleepStmt();
         case Tok::KBreak: {
             auto s = std::make_unique<Stmt>();
             s->kind = StmtKind::BreakStmt; s->line = cur().line;
@@ -904,6 +907,58 @@ StmtPtr Parser::parseGcStmt() {
     } else {
         fail("expected collect/pin/unpin after gc", cur());
     }
+    consume(Tok::Semicolon, ";");
+    return s;
+}
+
+StmtPtr Parser::parseAtomicStmt() {
+    consume(Tok::KAtomic, "atomic");
+    auto s = std::make_unique<Stmt>();
+    s->kind = StmtKind::AtomicStmt;
+    s->line = cur().line;
+    consume(Tok::Dot, ".");
+    if (!atIdent()) { fail("expected fetch_add/load/store after atomic.", cur()); return s; }
+    std::string sub = cur().text;
+    pos_++;
+    consume(Tok::LParen, "(");
+    if (sub == "fetch_add") {
+        s->atomicSub = Stmt::FetchAdd;
+        s->atomicPtr = parseExpr();
+        consume(Tok::Comma, ",");
+        s->atomicDelta = parseExpr();
+    } else if (sub == "load") {
+        s->atomicSub = Stmt::Load;
+        s->atomicPtr = parseExpr();
+    } else if (sub == "store") {
+        s->atomicSub = Stmt::Store;
+        s->atomicPtr = parseExpr();
+        consume(Tok::Comma, ",");
+        s->atomicDelta = parseExpr();
+    } else {
+        fail("expected fetch_add/load/store after atomic.", cur());
+    }
+    consume(Tok::RParen, ")");
+    consume(Tok::Semicolon, ";");
+    return s;
+}
+
+StmtPtr Parser::parseYieldStmt() {
+    consume(Tok::KYield, "yield");
+    auto s = std::make_unique<Stmt>();
+    s->kind = StmtKind::YieldStmt;
+    s->line = cur().line;
+    consume(Tok::Semicolon, ";");
+    return s;
+}
+
+StmtPtr Parser::parseSleepStmt() {
+    consume(Tok::KSleep, "sleep");
+    auto s = std::make_unique<Stmt>();
+    s->kind = StmtKind::SleepStmt;
+    s->line = cur().line;
+    consume(Tok::LParen, "(");
+    s->sleepMs = parseExpr();
+    consume(Tok::RParen, ")");
     consume(Tok::Semicolon, ";");
     return s;
 }
