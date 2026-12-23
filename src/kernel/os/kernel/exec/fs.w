@@ -189,11 +189,40 @@ w64 e2_gbmp[1024];
 w64 e2_ibmp[1024];
 w64 e2_itable[1024];
 w64 e2_ngroups[1024];
+w64 e2_total[1024];
 
 w64 e2_block[4096 * 12];
+w64 e2_indirect[4096];
+w64 E2_INDIRECT_OFF = 88;
+w64 E2_PTRS_PER_BLK = 256;
+
+// 多块组布局（1024B 块）：
+//   每组 1 块块位图（8192 位 = 8192 块）+ 1 块 inode 位图 + 64 块 inode 表
+//   组 g 的元数据块号：gbmp = 3 + g*66, ibmp = 4 + g*66, itable = 5 + g*66
+//   4MB RAM disk（4096 块 < 8192）只有 1 组；磁盘 >8MB 时自动多组。
+w64 E2_BPG = 8192;
+w64 E2_GMETA = 66;
+
+w64 e2_gbmp_of(w64 blk) {
+    w64 g = blk / E2_BPG;
+    return E2_GBMP_BLOCK + g * E2_GMETA;
+}
+
+w64 e2_ibmp_of(w64 ino) {
+    w64 g = (ino - 1) / E2_IPG;
+    return E2_IBMP_BLOCK + g * E2_GMETA;
+}
 
 w64 e2_mkfs(w64 dev) {
-    w64 blkfree = RD_SECTORS - E2_DATA_START - E2_ITABLE_BLOCKS;
+    // 按设备实际容量格式化，而非硬编码 RD_SECTORS：
+    // 真实磁盘（IDE/AHCI）容量可能远大于 RAM disk，超级块字段必须反映
+    // 真实总块数，否则 e2_mount 读出的 bpg 与实际磁盘不符。
+    w64 total = blk_capacity(dev);
+    if (total <= E2_DATA_START + E2_ITABLE_BLOCKS) {
+        kputs("[fs] mkfs: dev too small\n");
+        return ERR_INVAL;
+    }
+    w64 blkfree = total - E2_DATA_START - E2_ITABLE_BLOCKS;
     w64 s0 = bc_get(dev, SBLOCK);
     cc_tick();
     w64 i = 0;
@@ -203,11 +232,11 @@ w64 e2_mkfs(w64 dev) {
         i = i + 1;
     }
     bcb_set32(s0, 0, E2_IPG);
-    bcb_set32(s0, 4, RD_SECTORS);
+    bcb_set32(s0, 4, total);
     bcb_set32(s0, 16, E2_IPG - 2);
     bcb_set32(s0, 20, E2_DATA_START);
     bcb_set32(s0, 24, 0);
-    bcb_set32(s0, 32, RD_SECTORS);
+    bcb_set32(s0, 32, total);
     bcb_set32(s0, 40, E2_IPG);
     bcb_set16(s0, 56, E2_MAGIC);
     bcb_set16(s0, 88, E2_INODE_SIZE);
@@ -340,20 +369,28 @@ w64 e2_mount(w64 sb, w64 dev) {
         kputs("\n");
         return ERR_INVAL;
     }
-    e2_bpg[sb] = bpg;
+    e2_bpg[sb] = E2_BPG;
     e2_ipg[sb] = ipg;
     e2_gd[sb] = E2_GD_BLOCK;
     e2_gbmp[sb] = E2_GBMP_BLOCK;
     e2_ibmp[sb] = E2_IBMP_BLOCK;
     e2_itable[sb] = E2_ITABLE_BLOCK;
-    e2_ngroups[sb] = 1;
+    // 按总块数算块组数：total_blocks / 8192，向上取整。
+    w32 total_blocks = bcb_32(s0, 32);
+    w64 ng = total_blocks / E2_BPG;
+    if (total_blocks % E2_BPG != 0) {
+        ng = ng + 1;
+    }
+    e2_ngroups[sb] = ng;
+    e2_total[sb] = total_blocks;
     return 0;
 }
 
 w64 e2_iget(w64 sb, w64 ino) {
-    // 磁盘 inode 号边界校验：合法范围 [1, e2_ipg[sb]]，越界（伪造目录项 rec_inode）
+    // 磁盘 inode 号边界校验：合法范围 [1, ngroups*ipg]，越界（伪造目录项 rec_inode）
     // 直接拒绝，防止 e2_unlink 按 rec_inode/8 定位 inode 位图时越界写。
-    if (ino < 1 || ino > e2_ipg[sb]) {
+    w64 max_ino = e2_ngroups[sb] * e2_ipg[sb];
+    if (ino < 1 || ino > max_ino) {
         return 0xFFFFFFFFFFFFFFFF;
     }
     w64 prev = fi_find_inode(sb, ino);
@@ -388,14 +425,19 @@ w64 e2_iget(w64 sb, w64 ino) {
     w64 k = 0;
     while (k < 12) {
         w64 blk = bcb_32(tb, off + 40 + k * 4);
-        // 数据块指针必须是 [E2_DATA_START, RD_SECTORS) 内的合法块号，否则清零，
+        // 数据块指针必须是 [E2_DATA_START, e2_total[sb]) 内的合法块号，否则清零，
         // 防止伪造块指针在 e2_read/e2_write/e2_free_block 中触发越界访问。
-        if (blk < E2_DATA_START || blk >= RD_SECTORS) {
+        if (blk < E2_DATA_START || blk >= e2_total[sb]) {
             blk = 0;
         }
         e2_block[inode * 12 + k] = blk;
         k = k + 1;
     }
+    w64 ind = bcb_32(tb, off + E2_INDIRECT_OFF);
+    if (ind < E2_DATA_START || ind >= e2_total[sb]) {
+        ind = 0;
+    }
+    e2_indirect[inode] = ind;
     return inode;
 }
 
@@ -403,7 +445,20 @@ w64 e2_bmap(w64 sb, w64 inode, w64 lblock) {
     if (lblock < 12) {
         return e2_block[inode * 12 + lblock];
     }
-    return 0;
+    w64 idx = lblock - 12;
+    if (idx >= E2_PTRS_PER_BLK) {
+        return 0;
+    }
+    if (e2_indirect[inode] == 0) {
+        return 0;
+    }
+    w64 slot = bc_get(sb_dev[sb], e2_indirect[inode]);
+    cc_tick();
+    w64 blk = bcb_32(slot, idx * 4);
+    if (blk < E2_DATA_START || blk >= e2_total[sb]) {
+        return 0;
+    }
+    return blk;
 }
 
 w64 e2_len(wstring s) {
@@ -551,52 +606,88 @@ w64 e2_read(w64 f, w64 bufbase, w64 count) {
 
 w64 e2_alloc_block(w64 sb) {
     w64 dev = sb_dev[sb];
-    w64 bm = bc_get(dev, E2_GBMP_BLOCK);
-    cc_tick();
-    w64 blk = E2_DATA_START;
-    while (blk < RD_SECTORS) {
-        w64 byte = blk / 8;
-        w64 bit = blk % 8;
-        if ((bcb_byte(bm, byte) & (1 << bit)) == 0) {
-            bcb_set_byte(bm, byte, bcb_byte(bm, byte) | (1 << bit));
-            bc_mark_dirty(bm);
-            bc_flush(bm);
-            return blk;
+    w64 total = blk_capacity(dev);
+    // 多组扫描：每组查自己的块位图，位图按组内偏移索引。
+    // 4MB 磁盘只有 1 组（g=0），local = blk，与原全局索引等价。
+    w64 g = 0;
+    while (g * E2_BPG < total) {
+        w64 bm = bc_get(dev, e2_gbmp_of(g * E2_BPG));
+        cc_tick();
+        w64 blk = g * E2_BPG;
+        if (g == 0) {
+            blk = E2_DATA_START;  // 组0跳过超级块/GD/位图/itable
         }
-        blk = blk + 1;
+        w64 end = (g + 1) * E2_BPG;
+        if (end > total) {
+            end = total;
+        }
+        while (blk < end) {
+            w64 local = blk - g * E2_BPG;
+            w64 byte = local / 8;
+            w64 bit = local % 8;
+            if ((bcb_byte(bm, byte) & (1 << bit)) == 0) {
+                bcb_set_byte(bm, byte, bcb_byte(bm, byte) | (1 << bit));
+                bc_mark_dirty(bm);
+                bc_flush(bm);
+                return blk;
+            }
+            blk = blk + 1;
+        }
+        g = g + 1;
     }
     return 0;
 }
 
 void e2_free_block(w64 sb, w64 blk) {
-    // 块号必须落在数据区 [E2_DATA_START, RD_SECTORS)，否则直接拒绝，
-    // 防止伪造块号使 bcb_set_byte(bm, blk / 8, ...) 越界写块位图。
-    if (blk < E2_DATA_START || blk >= RD_SECTORS) {
+    // 块号必须落在数据区，否则直接拒绝，防止伪造块号越界写块位图。
+    w64 total = blk_capacity(sb_dev[sb]);
+    if (blk < E2_DATA_START || blk >= total) {
         return;
     }
-    w64 bm = bc_get(sb_dev[sb], E2_GBMP_BLOCK);
+    // 按块号算所属块组，清对应组位图的组内偏移位。
+    w64 g = blk / E2_BPG;
+    w64 bm = bc_get(sb_dev[sb], e2_gbmp_of(blk));
     cc_tick();
-    w64 byte = blk / 8;
-    w64 bit = blk % 8;
+    w64 local = blk - g * E2_BPG;
+    w64 byte = local / 8;
+    w64 bit = local % 8;
     bcb_set_byte(bm, byte, bcb_byte(bm, byte) & ~(1 << bit));
     bc_mark_dirty(bm);
     bc_flush(bm);
 }
 
 w64 e2_alloc_inode(w64 sb) {
-    w64 im = bc_get(sb_dev[sb], E2_IBMP_BLOCK);
-    cc_tick();
-    w64 ino = 3;
-    while (ino < E2_IPG) {
-        w64 byte = ino / 8;
-        w64 bit = ino % 8;
-        if ((bcb_byte(im, byte) & (1 << bit)) == 0) {
-            bcb_set_byte(im, byte, bcb_byte(im, byte) | (1 << bit));
-            bc_mark_dirty(im);
-            bc_flush(im);
-            return ino;
+    w64 dev = sb_dev[sb];
+    w64 total = blk_capacity(dev);
+    // 多组扫描：每组查自己的 inode 位图，位图按组内偏移索引。
+    w64 ngroups = total / E2_BPG;
+    if (total % E2_BPG != 0) {
+        ngroups = ngroups + 1;
+    }
+    w64 g = 0;
+    while (g < ngroups) {
+        w64 im = bc_get(dev, e2_ibmp_of(g * E2_IPG + 1));
+        cc_tick();
+        // 组0跳过 ino 1(unused) 和 2(root)；其他组从组首 ino 开始。
+        w64 start = g * E2_IPG + 1;
+        if (g == 0) {
+            start = 3;
         }
-        ino = ino + 1;
+        w64 end = (g + 1) * E2_IPG + 1;
+        w64 i = start;
+        while (i < end) {
+            w64 local = (i - 1) - g * E2_IPG;
+            w64 byte = local / 8;
+            w64 bit = local % 8;
+            if ((bcb_byte(im, byte) & (1 << bit)) == 0) {
+                bcb_set_byte(im, byte, bcb_byte(im, byte) | (1 << bit));
+                bc_mark_dirty(im);
+                bc_flush(im);
+                return i;
+            }
+            i = i + 1;
+        }
+        g = g + 1;
     }
     return 0;
 }
@@ -627,6 +718,7 @@ w64 e2_write_inode(w64 sb, w64 ino, w64 inode) {
         bcb_set32(tb, off + 40 + k * 4, e2_block[inode * 12 + k]);
         k = k + 1;
     }
+    bcb_set32(tb, off + E2_INDIRECT_OFF, e2_indirect[inode]);
     bc_mark_dirty(tb);
     bc_flush(tb);
     return 0;
@@ -700,26 +792,67 @@ w64 e2_write(w64 f, w64 bufbase, w64 count) {
     while (written < count) {
         w64 lblock = pos / E2_BSIZE;
         w64 inoff = pos % E2_BSIZE;
-        if (lblock >= 12) {
+        if (lblock >= 12 + E2_PTRS_PER_BLK) {
             f_pos[f] = pos;
             return written;
         }
-        w64 phys = e2_block[inode * 12 + lblock];
+        w64 phys = e2_bmap(sb, inode, lblock);
         if (phys == 0) {
-            phys = e2_alloc_block(sb);
-            if (phys == 0) {
-                break;
+            if (lblock < 12) {
+                phys = e2_alloc_block(sb);
+                if (phys == 0) {
+                    break;
+                }
+                w64 zb = bc_get(sb_dev[sb], phys);
+                cc_tick();
+                w64 zz = 0;
+                while (zz < 1024) {
+                    bcb_set_byte(zb, zz, 0);
+                    zz = zz + 1;
+                }
+                bc_mark_dirty(zb);
+                bc_flush(zb);
+                e2_block[inode * 12 + lblock] = phys;
+            } else {
+                w64 idx = lblock - 12;
+                if (e2_indirect[inode] == 0) {
+                    w64 ib = e2_alloc_block(sb);
+                    if (ib == 0) {
+                        break;
+                    }
+                    w64 islot = bc_get(sb_dev[sb], ib);
+                    cc_tick();
+                    w64 iz = 0;
+                    while (iz < 1024) {
+                        bcb_set_byte(islot, iz, 0);
+                        iz = iz + 1;
+                    }
+                    bc_mark_dirty(islot);
+                    bc_flush(islot);
+                    e2_indirect[inode] = ib;
+                }
+                w64 islot = bc_get(sb_dev[sb], e2_indirect[inode]);
+                cc_tick();
+                phys = bcb_32(islot, idx * 4);
+                if (phys == 0) {
+                    phys = e2_alloc_block(sb);
+                    if (phys == 0) {
+                        break;
+                    }
+                    w64 zb = bc_get(sb_dev[sb], phys);
+                    cc_tick();
+                    w64 zz = 0;
+                    while (zz < 1024) {
+                        bcb_set_byte(zb, zz, 0);
+                        zz = zz + 1;
+                    }
+                    bc_mark_dirty(zb);
+                    bc_flush(zb);
+                    bcb_set32(islot, idx * 4, phys);
+                    bc_mark_dirty(islot);
+                    bc_flush(islot);
+                }
             }
-            w64 zb = bc_get(sb_dev[sb], phys);
-            cc_tick();
-            w64 zz = 0;
-            while (zz < 1024) {
-                bcb_set_byte(zb, zz, 0);
-                zz = zz + 1;
-            }
-            bc_mark_dirty(zb);
-            bc_flush(zb);
-            e2_block[inode * 12 + lblock] = phys;
         }
         w64 slot = bc_get(sb_dev[sb], phys);
         cc_tick();
@@ -739,6 +872,18 @@ w64 e2_write(w64 f, w64 bufbase, w64 count) {
             used = used + 1;
         }
         c = c + 1;
+    }
+    if (e2_indirect[inode] != 0) {
+        used = used + 1;
+        w64 islot2 = bc_get(sb_dev[sb], e2_indirect[inode]);
+        cc_tick();
+        w64 d = 0;
+        while (d < E2_PTRS_PER_BLK) {
+            if (bcb_32(islot2, d * 4) != 0) {
+                used = used + 1;
+            }
+            d = d + 1;
+        }
     }
     in_blocks[inode] = used;
     e2_write_inode(sb, in_ino[inode], inode);
@@ -824,12 +969,29 @@ w64 e2_unlink(w64 sb, w64 dirino, wstring name) {
                             }
                             b = b + 1;
                         }
+                        if (e2_indirect[target] != 0) {
+                            w64 islot = bc_get(sb_dev[sb], e2_indirect[target]);
+                            cc_tick();
+                            w64 d = 0;
+                            while (d < E2_PTRS_PER_BLK) {
+                                w64 blk = bcb_32(islot, d * 4);
+                                if (blk != 0) {
+                                    e2_free_block(sb, blk);
+                                }
+                                d = d + 1;
+                            }
+                            e2_free_block(sb, e2_indirect[target]);
+                            e2_indirect[target] = 0;
+                        }
                         in_size[target] = 0;
                         in_blocks[target] = 0;
-                        w64 im = bc_get(sb_dev[sb], E2_IBMP_BLOCK);
+                        // 清 inode 位图：按 rec_inode 算所属块组，清组内偏移位。
+                        w64 ig = (rec_inode - 1) / e2_ipg[sb];
+                        w64 im = bc_get(sb_dev[sb], e2_ibmp_of(rec_inode));
                         cc_tick();
-                        w64 byte = rec_inode / 8;
-                        w64 bit = rec_inode % 8;
+                        w64 local = (rec_inode - 1) - ig * e2_ipg[sb];
+                        w64 byte = local / 8;
+                        w64 bit = local % 8;
                         bcb_set_byte(im, byte, bcb_byte(im, byte) & ~(1 << bit));
                         bc_mark_dirty(im);
                         bc_flush(im);
@@ -943,6 +1105,67 @@ w64 vfs_mount_root(w64 dev) {
     return ERR_NONE;
 }
 
+// ============================================================
+// [EXECUTIVE] 多挂载点表
+//     VFS 根（vfs_root_sb）始终是 RAM disk；真实磁盘（IDE/AHCI）
+//     通过 vfs_mount 登记到 mtab 表，后续按 dev 查 sb 访问。
+//     路径前缀 /dev/hdN 在 resolve 阶段查表切换 sb（见 vfs_open）。
+// ============================================================
+w64 VFS_MTAB_MAX = 8;
+w64 vfs_mtab_dev[8];
+w64 vfs_mtab_sb[8];
+w64 vfs_mtab_n = 0;
+
+w64 vfs_mount(w64 dev) {
+    if (vfs_mtab_n >= VFS_MTAB_MAX) {
+        return ERR_NOMEM;
+    }
+    w64 i = 0;
+    while (i < vfs_mtab_n) {
+        if (vfs_mtab_dev[i] == dev) {
+            return ERR_NONE;  // 幂等
+        }
+        i = i + 1;
+    }
+    w64 sb = wp_alloc();
+    if (sb == 0xFFFFFFFFFFFFFFFF) {
+        return ERR_NOMEM;
+    }
+    if (sb >= 1024) {
+        wp_free(sb);
+        return ERR_NOMEM;
+    }
+    sb_inode_head[sb] = wl_alloc();
+    if (sb_inode_head[sb] == WL_NIL) {
+        return ERR_NOMEM;
+    }
+    wl_head(sb_inode_head[sb]);
+    w64 r = e2_mount(sb, dev);
+    if (r != ERR_NONE) {
+        return r;
+    }
+    w64 ri = e2_iget(sb, E2_ROOT_INO);
+    if (ri == 0xFFFFFFFFFFFFFFFF) {
+        return ERR_IO;
+    }
+    sb_root_inode[sb] = ri;
+    vfs_mtab_dev[vfs_mtab_n] = dev;
+    vfs_mtab_sb[vfs_mtab_n] = sb;
+    vfs_mtab_n = vfs_mtab_n + 1;
+    return ERR_NONE;
+}
+
+w64 vfs_mtab_lookup(w64 dev) {
+    w64 i = 0;
+    while (i < vfs_mtab_n) {
+        if (vfs_mtab_dev[i] == dev) {
+            return vfs_mtab_sb[i];
+        }
+        i = i + 1;
+    }
+    return 0xFFFFFFFFFFFFFFFF;
+}
+
 void vfs_init() {
     wp_alloc();
     w64 i = 0;
@@ -968,6 +1191,37 @@ w64 vfs_open(wstring path, w64 flags) {
     w64 pos = 0;
     while (path[pos] == '/') {
         pos = pos + 1;
+    }
+    // 识别 /dev/hdN 前缀：第一分量 "dev"，第二分量 "hdN"，
+    // 查 mtab 切换到真实磁盘 sb 与根 inode；未命中则回退到根目录 resolve。
+    if (path[pos] == 'd' && path[pos+1] == 'e' && path[pos+2] == 'v' &&
+        (path[pos+3] == '/' || path[pos+3] == 0)) {
+        w64 save = pos;
+        pos = pos + 3;
+        while (path[pos] == '/') {
+            pos = pos + 1;
+        }
+        if (path[pos] == 'h' && path[pos+1] == 'd') {
+            w64 k = pos + 2;
+            w64 devn = 0;
+            while (path[k] >= '0' && path[k] <= '9') {
+                devn = devn * 10 + (path[k] - '0');
+                k = k + 1;
+            }
+            w64 alt = vfs_mtab_lookup(devn);
+            if (alt != 0xFFFFFFFFFFFFFFFF) {
+                sb = alt;
+                cur = sb_root_inode[sb];
+                pos = k;
+                while (path[pos] == '/') {
+                    pos = pos + 1;
+                }
+            } else {
+                pos = save;
+            }
+        } else {
+            pos = save;
+        }
     }
     while (path[pos] != 0) {
         w64 st = pos;
@@ -1189,12 +1443,13 @@ w64 vfs_truncate(w64 f, w64 newsize) {
     if (f >= MAX_FD) { return ERR_INVAL; }
     w64 inode = f_inode[f];
     w64 sb = in_sb[inode];
-    if (newsize > 4096 * 12) {
-        newsize = 4096 * 12;
+    w64 maxblocks = 12 + E2_PTRS_PER_BLK;
+    if (newsize > maxblocks * 1024) {
+        newsize = maxblocks * 1024;
     }
     w64 newblocks = (newsize + 1023) / 1024;
-    if (newblocks > 12) {
-        newblocks = 12;
+    if (newblocks > maxblocks) {
+        newblocks = maxblocks;
     }
     w64 k = newblocks;
     while (k < 12) {
@@ -1203,6 +1458,39 @@ w64 vfs_truncate(w64 f, w64 newsize) {
             e2_block[inode * 12 + k] = 0;
         }
         k = k + 1;
+    }
+    if (newblocks <= 12) {
+        if (e2_indirect[inode] != 0) {
+            w64 islot = bc_get(sb_dev[sb], e2_indirect[inode]);
+            cc_tick();
+            w64 d = 0;
+            while (d < E2_PTRS_PER_BLK) {
+                w64 blk = bcb_32(islot, d * 4);
+                if (blk != 0) {
+                    e2_free_block(sb, blk);
+                }
+                d = d + 1;
+            }
+            e2_free_block(sb, e2_indirect[inode]);
+            e2_indirect[inode] = 0;
+        }
+    } else {
+        if (e2_indirect[inode] != 0) {
+            w64 islot = bc_get(sb_dev[sb], e2_indirect[inode]);
+            cc_tick();
+            w64 idx = newblocks - 12;
+            w64 d = idx;
+            while (d < E2_PTRS_PER_BLK) {
+                w64 blk = bcb_32(islot, d * 4);
+                if (blk != 0) {
+                    e2_free_block(sb, blk);
+                    bcb_set32(islot, d * 4, 0);
+                }
+                d = d + 1;
+            }
+            bc_mark_dirty(islot);
+            bc_flush(islot);
+        }
     }
     in_size[inode] = newsize;
     in_blocks[inode] = newblocks;
