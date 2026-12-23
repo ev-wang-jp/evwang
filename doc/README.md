@@ -16,7 +16,9 @@ src/
 ├── frontend/leadapp    获客查询 Agent（Python FastAPI Web，多平台爬虫）
 └── kernel/             W 语言生态
     ├── assemble        W 语言编译器（C++ 种子 → 纯 W 自举）
-    └── os              WOS 操作系统内核（W 实现）
+    ├── os              WOS 操作系统内核（W 实现）
+    ├── wdb             W 语言调试器（CDB 对标，W 实现，跨平台）
+    └── wit             W 版 git（对象格式兼容）
 ```
 
 ## 各项目简介
@@ -61,6 +63,10 @@ src/
 
 - **kernel/os**：W 语言实现的操作系统内核，`kstart.w` 为入口，
   含进程/调度、块 I/O 与 EXT2 文件系统、网络。由 wlang `-native` 编译为 `kernel.bin`。
+
+- **kernel/wdb**：CDB 对标调试器，W 语言实现、跨平台（Win32 Debug API / Linux ptrace
+  下沉到 C shim，W 层不感知平台）。命令集对标 CDB（bp/u/r/db/g/t/k/x 全套 40+ 命令）。
+  W 层逻辑已闭环，待 shim 实现后即可编译运行。
 
 ## 构建与部署（script/）
 
@@ -140,3 +146,4 @@ sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 | [frontend-leadapp.md](frontend-leadapp.md) | 获客查询 Agent | 技术栈 / 爬虫实现 / 流程 / 本地运行 |
 | [kernel-assemble.md](kernel-assemble.md) | W 编译器 | 自举构建 / 语言规范 / 裸机能力 |
 | [kernel-os.md](kernel-os.md) | WOS 内核 | 模块分层 / 启动流程 / 兼容度 |
+| [kernel-wdb.md](kernel-wdb.md) | W 调试器 | 架构分层 / 40+ CDB 命令 / 跨平台抽象 / 编译器需求 |

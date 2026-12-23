@@ -1,12 +1,18 @@
 # build.ps1 -- wdb 构建脚本
 # 需要：wlang 编译器（../compiler/src/build/Debug/wlang_win.exe）
+# 路径基于脚本自身位置自动定位，无需硬编码盘符。
 
 $ErrorActionPreference = "Stop"
 
-$Wlang = "e:\project\src\kernel\compiler\src\build\Debug\wlang_win.exe"
-$SrcDir = "e:\project\src\kernel\wdb\src"
-$OutDir = "e:\project\src\kernel\wdb\build"
-$OutExe = "$OutDir\wdb.exe"
+# wdb 根目录 = 本脚本所在目录
+$WdbRoot = $PSScriptRoot
+# 编译器默认与 wdb 同级（kernel/compiler/...）；若不在，按需修改 $CompilerRoot
+$CompilerRoot = Split-Path -Parent $WdbRoot | Join-Path -ChildPath "compiler\src\build\Debug"
+
+$Wlang = Join-Path $CompilerRoot "wlang_win.exe"
+$SrcDir = Join-Path $WdbRoot "src"
+$OutDir = Join-Path $WdbRoot "build"
+$OutExe = Join-Path $OutDir "wdb.exe"
 
 # 检查编译器
 if (-not (Test-Path $Wlang)) {
