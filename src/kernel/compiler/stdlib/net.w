@@ -13,6 +13,7 @@
 @extern uw32 w_plat_inet_addr(wstring cp);
 @extern uw16 w_plat_htons(w16 v);
 @extern w32  w_plat_setsockopt(w32 s, w32 lev, w32 opt, wptr val, w32 len);
+@extern w32  w_plat_resolve_host(wstring host, wstring buf, w32 sz);
 
 // sockaddr_in 构造缓冲（16 字节）
 uw8 _sa[16];
@@ -97,4 +98,13 @@ w32 net_close(w32 s) {
     if (s == -1) return 0;
     w_plat_close(s);
     return 0;
+}
+
+w8 _name_ip[64];
+
+// 按域名/IP 连 TCP：先 DNS 解析 host，再建连。成功 socket，失败 -1
+w32 tcp_connect_name(wstring host, w32 port, w32 timeout_ms) {
+    w32 r = w_plat_resolve_host(host, _name_ip, 64);
+    if (r != 0) { return -1; }
+    return tcp_connect(_name_ip, port, timeout_ms);
 }

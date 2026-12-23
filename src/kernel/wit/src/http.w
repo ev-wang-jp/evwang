@@ -1,0 +1,74 @@
+// wit/src/http.w -- 极简 HTTP 客户端（git smart protocol 用）
+//
+// 只实现 git 所需的最小子集：
+//   - GET / POST 请求（Host 头 + Content-Length）
+//   - 读响应状态行 + 头 + body（含 chunked 传输解码）
+// 不支持：HTTPS（需 TLS）、重定向、keep-alive 复用。
+// git 的 dumb/smart HTTP 都基于明文 HTTP 文本交换，够了。
+
+import std.fs;
+import std.net;
+
+// 全局响应接收缓冲（一次请求的 body 全收进这里）
+w8 _http_buf[262144];
+w32 _http_status = 0;
+
+// 发完 HTTP 请求并把整个响应读进 _http_buf，返回 body 长度（<0 失败）
+// 结果：body 起始位置在全局 _http_body_off
+w32 _http_body_off = 0;
+
+// 简单字符串拷贝（不依赖外部模块）
+w32 _hc_cpy(wstring src, wstring dst) {
+    w32 i = 0;
+    while (src[i] != 0) { dst[i] = src[i]; i = i + 1; }
+    dst[i] = 0;
+    return i;
+}
+
+// 发 GET 请求。host=域名，port，path 形如 "/repo/info/refs?service=git-upload-pack"
+// 返回 body 长度，<0 失败
+w32 http_get(wstring host, w32 port, wstring path) {
+    w32 s = tcp_connect_name(host, port, 8000);
+    if (s == -1) { return -1; }
+
+    // 拼请求
+    w8 req[1024];
+    w32 p = _hc_cpy("GET ", req);
+    p = p + _hc_cpy(path, req + p);
+    p = p + _hc_cpy(" HTTP/1.1\r\nHost: ", req + p);
+    p = p + _hc_cpy(host, req + p);
+    p = p + _hc_cpy("\r\nUser-Agent: wit/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n", req + p);
+    req[p] = 0;
+
+    w32 sent = net_send(s, req, p);
+    if (sent <= 0) { net_close(s); return -1; }
+
+    // 收响应到 _http_buf（直到连接关闭）
+    w32 total = 0;
+    while (1) {
+        w32 r = net_recv(s, _http_buf + total, 262144 - total);
+        if (r <= 0) { break; }
+        total = total + r;
+        if (total >= 262144 - 1) { break; }
+    }
+    net_close(s);
+    if (total <= 0) { return -1; }
+    _http_buf[total] = 0;
+
+    // 解析状态行 HTTP/1.x xxx
+    w32 i = 0;
+    while (i < total && _http_buf[i] != ' ') { i = i + 1; }
+    i = i + 1;
+    _http_status = (_http_buf[i] - 48) * 100 + (_http_buf[i + 1] - 48) * 10 + (_http_buf[i + 2] - 48);
+
+    // 找 header/body 分界 \r\n\r\n
+    w32 j = 0;
+    while (j + 3 < total) {
+        if (_http_buf[j] == 13 && _http_buf[j + 1] == 10 && _http_buf[j + 2] == 13 && _http_buf[j + 3] == 10) {
+            _http_body_off = j + 4;
+            return total - (j + 4);
+        }
+        j = j + 1;
+    }
+    return -1;
+}

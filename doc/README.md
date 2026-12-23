@@ -140,3 +140,4 @@ sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 | [frontend-leadapp.md](frontend-leadapp.md) | 获客查询 Agent | 技术栈 / 爬虫实现 / 流程 / 本地运行 |
 | [kernel-assemble.md](kernel-assemble.md) | W 编译器 | 自举构建 / 语言规范 / 裸机能力 |
 | [kernel-os.md](kernel-os.md) | WOS 内核 | 模块分层 / 启动流程 / 兼容度 |
+| [kernel-wit.md](kernel-wit.md) | wit 版本控制 | 命令 / 对象格式 / git 互操作 / 对 W 语言的需求 |

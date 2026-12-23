@@ -3,9 +3,9 @@
 
 $ErrorActionPreference = "Stop"
 
-$Wlang = "e:\project\src\kernel\compiler\src\build\Debug\wlang_win.exe"
-$SrcDir = "e:\project\src\kernel\wit\src"
-$OutDir = "e:\project\src\kernel\wit\build"
+$Wlang = "$PSScriptRoot\..\compiler\src\build\Debug\wlang_win.exe"
+$SrcDir = "$PSScriptRoot\src"
+$OutDir = "$PSScriptRoot\build"
 $OutExe = "$OutDir\wit.exe"
 
 # 检查编译器

@@ -11,6 +11,11 @@
 @extern w32 w_plat_getcwd(wstring buf, w32 sz);
 @extern w32 w_plat_chdir(wstring path);
 @extern w32 w_plat_mkdir(wstring path);
+@extern w32 w_plat_opendir(wstring path);
+@extern w32 w_plat_readdir(w32 h, wstring namebuf, w32 namesz);
+@extern w32 w_plat_closedir(w32 h);
+@extern w32 w_zlib_compress(wstring src, w32 srclen, wstring dst, w32 dstcap);
+@extern w32 w_zlib_decompress(wstring src, w32 srclen, wstring dst, w32 dstcap);
 
 // 目录遍历状态（shim 返回的 handle 是平台相关的，W 层只管 opaque）
 w32 _DIR = 0;
@@ -61,15 +66,13 @@ w32 file_exists(wstring path) {
 }
 
 // 是否目录（1/0），不存在返回 0
+// 用 opendir 探测：能打开成目录则为真
 w32 is_dir(wstring path) {
     if (path == 0) return 0;
-    w32 h = w_plat_fopen(path, "rb");
-    if (h == 0) {
-        // 尝试作为目录打开（shim 不支持时直接 0）
-        return 0;
-    }
-    file_close(h);
-    return 0;
+    w32 h = w_plat_opendir(path);
+    if (h == 0) return 0;
+    w_plat_closedir(h);
+    return 1;
 }
 
 // 删除文件，成功 0 失败 -1
@@ -143,4 +146,25 @@ w32 file_write_all(wstring path, wstring buf, w32 size) {
     w32 done = file_write(h, buf, size);
     file_close(h);
     return done;
+}
+
+// 打开目录，成功返回 handle，失败 0
+w32 dir_open(wstring path) {
+    if (path == 0) return 0;
+    return w_plat_opendir(path);
+}
+
+// 读下一个条目名到 namebuf（自带结束符），返回值：
+//   0 = 没有更多了
+//   1 = 条目是普通文件
+//   3 = 条目是目录（bit0=有条目, bit1=目录）
+w32 dir_next(w32 h, wstring namebuf, w32 namesz) {
+    if (h == 0) return 0;
+    return w_plat_readdir(h, namebuf, namesz);
+}
+
+// 关闭目录
+w32 dir_close(w32 h) {
+    if (h == 0) return 0;
+    return w_plat_closedir(h);
 }

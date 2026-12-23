@@ -28,7 +28,8 @@ wit/
 │   ├── object.w     # 内容寻址对象库
 │   ├── index.w      # 暂存区
 │   ├── commit.w     # 提交对象与历史
-│   └── branch.w     # 分支管理
+│   ├── branch.w     # 分支管理
+│   └── sha1.w       # SHA-1 纯 W 实现
 └── PROGRESS.md
 ```
 
@@ -51,24 +52,32 @@ commit_A ← commit_B ← commit_C (HEAD)
 
 | 命令 | 功能 | 状态 |
 |------|------|------|
-| `wit init` | 初始化仓库 | 框架 |
-| `wit add <file>` | 暂存文件 | 框架 |
-| `wit commit -m "msg"` | 提交 | 框架 |
-| `wit log` | 历史 | 框架 |
-| `wit diff` | 差异 | 待实现 |
-| `wit checkout <ref>` | 切换 | 框架 |
-| `wit branch [name]` | 分支 | 框架 |
-| `wit status` | 状态 | 框架 |
+| `wit init` | 初始化仓库 | ✅ 已实现 |
+| `wit add <file>` | 暂存单个文件 | ✅ 已实现 |
+| `wit add .` | 递归暂存整个工作区 | ✅ 已实现 |
+| `wit rm <file>` | 从暂存区删除并删工作区文件 | ✅ 已实现 |
+| `wit commit -m "msg"` | 提交 | ✅ 已实现 |
+| `wit log` | 历史 | ✅ 已实现 |
+| `wit diff` | 暂存区 vs HEAD 差异 | ✅ 已实现 |
+| `wit status` | 三段式状态（staged/unstaged/untracked） | ✅ 已实现 |
+| `wit reset` | 清空暂存区 | ✅ 已实现 |
+| `wit restore` | 从 HEAD 还原工作区 | ✅ 已实现 |
+| `wit checkout <branch>` | 切分支并自动还原工作区 | ✅ 已实现 |
+| `wit branch [name]` | 列出/创建分支 | ✅ 已实现 |
+| `.witignore` | 忽略规则（子串匹配） | ✅ 已实现 |
 
-## 未完成
+## 未完成（按依赖排序）
 
-- [ ] SHA1 哈希实现
-- [ ] zlib 压缩/解压
-- [ ] 工作区文件读写
-- [ ] tree 对象构建（从 index）
-- [ ] 三方合并（merge）
+- [x] SHA1 哈希实现（纯 W，FIPS 180-4）
+- [x] 工作区递归遍历（traverse.w + shim 目录遍历）
+- [x] checkout 工作区文件还原
+- [x] 分支全量枚举（遍历 refs/heads/）
+- [x] .witignore 忽略规则
+- [x] zlib 格式封装（自实现 stored-block，对象落盘 = 合法 zlib 流，git 可解压读取）
+- [ ] zlib 真压缩（dynamic-Huffman，体积优化；当前 stored block 不缩体积）
+- [ ] 完整 inflate（读 git 默认的 Huffman 压缩对象；当前仅解压 wit 自己写的 stored block）
+- [ ] 远程仓库 clone/push/pull（git 协议实现，需网络栈）
+- [ ] 三方合并 merge
 - [ ] rebase
-- [ ] 远程仓库 (clone/push/pull)
-- [ ] .witignore 忽略规则
 - [ ] 交互式 add (hunk staging)
 - [ ] stash

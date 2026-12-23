@@ -123,7 +123,7 @@ int  w_plat_getcwd(char* b, int sz)         { (void)b;(void)sz; return 0; }
 int  w_plat_chdir(const char* p)            { (void)p; return 0; }
 int  w_plat_mkdir(const char* p)            { (void)p; return 0; }
 int  w_plat_opendir(const char* p)          { (void)p; return 0; }
-int  w_plat_readdir(int h, w_dirent* out)   { (void)h;(void)out; return 0; }
+int  w_plat_readdir(int h, char* b, int n)  { (void)h;(void)b;(void)n; return 0; }
 int  w_plat_closedir(int h)                 { (void)h; return 0; }
 
 #elif defined(_WIN32)
@@ -166,47 +166,65 @@ int  w_plat_getcwd(char* b, int sz) { return GetCurrentDirectoryA(sz, b); }
 int  w_plat_chdir(const char* p) { return SetCurrentDirectoryA(p) ? 0 : -1; }
 int  w_plat_mkdir(const char* p) { return CreateDirectoryA(p, NULL) ? 0 : -1; }
 
-typedef struct { HANDLE h; char buf[520]; } _dirstate;
+/* 目录遍历：共享状态表（opendir/readdir/closedir 必须用同一份）。
+ * 签名改为 readdir(h, namebuf, namesz)，返回值位标志：
+ *   0  = 没有更多 / 出错
+ *   1  = 有一个条目，非目录
+ *   3  = 有一个条目，是目录（bit0=有, bit1=目录）
+ * W 层无 struct，故用 char 缓冲 + 返回值位编码对接。 */
+#define _MAX_DIR_HANDLES 16
+typedef struct { HANDLE h; int has_first; WIN32_FIND_DATAA fd; } _dirstate;
+static _dirstate _dir_table[_MAX_DIR_HANDLES];
+static int _dir_used[_MAX_DIR_HANDLES] = {0};
+
 int  w_plat_opendir(const char* p) {
     char pat[520];
-    const char* s = p;
     int n = 0; while (p[n]) n++;
     if (n >= 510) return 0;
-    memcpy(pat, p, n); pat[n] = 0;
-    while (n > 0 && pat[n-1] == '\\' || pat[n-1] == '/') n--;
-    pat[n++] = '\\'; pat[n++] = '*'; pat[n++] = 0;
+    memcpy(pat, p, n + 1);
+    while (n > 0 && (pat[n-1] == '\\' || pat[n-1] == '/')) n--;
+    pat[n++] = '\\'; pat[n++] = '*'; pat[n] = 0;
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    _dirstate* ds = (_dirstate*)LocalAlloc(LPTR, sizeof(_dirstate));
-    if (!ds) { FindClose(h); return 0; }
-    ds->h = h;
-    memcpy(ds->buf, fd.cFileName, strlen(fd.cFileName)+1);
-    ds->h = (HANDLE)((intptr_t)h | 1);  /* dirty trick */
-    /* 简化：用全局指针表 */
-    static _dirstate table[32];
-    static int used[32] = {0};
-    for (int i = 0; i < 32; i++) if (!used[i]) { used[i] = 1; table[i] = *ds; LocalFree(ds); return i+1; }
-    FindClose(h); LocalFree(ds); return 0;
-}
-int  w_plat_readdir(int h, w_dirent* out) {
-    /* 全局表查找 */
-    static _dirstate table[32];
-    static int used[32] = {0};
-    int idx = h - 1;
-    if (idx < 0 || idx >= 32 || !used[idx]) return 0;
-    out->name = table[idx].buf;
-    /* 简化：跳过 . 和 .. 在 W 层处理 */
+    for (int i = 0; i < _MAX_DIR_HANDLES; i++) {
+        if (!_dir_used[i]) {
+            _dir_used[i] = 1;
+            _dir_table[i].h = h;
+            _dir_table[i].fd = fd;
+            _dir_table[i].has_first = 1;
+            return i + 1;
+        }
+    }
+    FindClose(h);
     return 0;
 }
-int  w_plat_closedir(int h) {
-    static _dirstate table[32];
-    static int used[32] = {0};
+int  w_plat_readdir(int h, char* namebuf, int namesz) {
     int idx = h - 1;
-    if (idx < 0 || idx >= 32 || !used[idx]) return -1;
-    /* 简化：不真正关 Find 句柄 */
-    used[idx] = 0;
-    table[idx].h = NULL;
+    if (idx < 0 || idx >= _MAX_DIR_HANDLES || !_dir_used[idx]) return 0;
+    _dirstate* ds = &_dir_table[idx];
+    WIN32_FIND_DATAA* fd;
+    if (ds->has_first) {
+        fd = &ds->fd;
+        ds->has_first = 0;
+    } else {
+        if (!FindNextFileA(ds->h, &ds->fd)) return 0;
+        fd = &ds->fd;
+    }
+    int n = 0;
+    while (fd->cFileName[n]) {
+        if (n < namesz - 1) namebuf[n] = fd->cFileName[n];
+        n++;
+    }
+    if (n < namesz) namebuf[n] = 0; else namebuf[namesz - 1] = 0;
+    int is_dir = (fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+    return 1 | (is_dir << 1);
+}
+int  w_plat_closedir(int h) {
+    int idx = h - 1;
+    if (idx < 0 || idx >= _MAX_DIR_HANDLES || !_dir_used[idx]) return -1;
+    FindClose(_dir_table[idx].h);
+    _dir_used[idx] = 0;
     return 0;
 }
 
@@ -233,12 +251,17 @@ int  w_plat_getcwd(char* b, int sz) { return getcwd(b, sz) ? (int)strlen(b) : 0;
 int  w_plat_chdir(const char* p) { return chdir(p); }
 int  w_plat_mkdir(const char* p) { return mkdir(p, 0755); }
 int  w_plat_opendir(const char* p) { return (int)(intptr_t)opendir(p); }
-int  w_plat_readdir(int h, w_dirent* out) {
+int  w_plat_readdir(int h, char* namebuf, int namesz) {
     struct dirent* de = readdir((DIR*)(intptr_t)h);
     if (!de) return 0;
-    out->name = de->d_name;
-    out->is_dir = (de->d_type == DT_DIR) ? 1 : 0;
-    return 1;
+    int n = 0;
+    while (de->d_name[n]) {
+        if (n < namesz - 1) namebuf[n] = de->d_name[n];
+        n++;
+    }
+    if (n < namesz) namebuf[n] = 0; else namebuf[namesz - 1] = 0;
+    int is_dir = (de->d_type == DT_DIR) ? 1 : 0;
+    return 1 | (is_dir << 1);
 }
 int  w_plat_closedir(int h) { return closedir((DIR*)(intptr_t)h); }
 #endif /* FILESYSTEM */
@@ -266,6 +289,7 @@ int  w_plat_setsockopt(int s, int l, int o, const void* v, int n) { (void)s;(voi
 
 #elif defined(_WIN32)
 #include <winsock2.h>
+#include <ws2tcpip.h>
 int  w_plat_net_init(void) {
     WSADATA wd; return WSAStartup(MAKEWORD(2,2), &wd);
 }
@@ -281,12 +305,31 @@ int  w_plat_close(int s) { return closesocket(s); }
 uint32_t w_plat_inet_addr(const char* cp) { return (uint32_t)inet_addr(cp); }
 uint16_t w_plat_htons(uint16_t v) { return htons(v); }
 int  w_plat_setsockopt(int s, int l, int o, const void* v, int n) { return setsockopt(s, l, o, (const char*)v, n); }
+/* 域名解析：把 host 解析成 IPv4 点分串写 buf，成功 0 */
+int w_plat_resolve_host(const char* host, char* buf, int sz) {
+    struct addrinfo hints, *res = NULL;
+    int r;
+    if (!host || !buf || sz <= 0) return -1;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    r = getaddrinfo(host, NULL, &hints, &res);
+    if (r != 0 || res == NULL) return -1;
+    {
+        struct sockaddr_in* sin = (struct sockaddr_in*)res->ai_addr;
+        const char* p = inet_ntop(AF_INET, &sin->sin_addr, buf, (size_t)sz);
+        freeaddrinfo(res);
+        return p ? 0 : -1;
+    }
+}
 
 #else /* Linux / POSIX */
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <unistd.h>
+#include <string.h>
 int  w_plat_net_init(void) { return 0; }
 int  w_plat_net_cleanup(void) { return 0; }
 int  w_plat_socket(int a, int t, int p) { return socket(a, t, p); }
@@ -300,6 +343,22 @@ int  w_plat_close(int s) { return close(s); }
 uint32_t w_plat_inet_addr(const char* cp) { return (uint32_t)inet_addr(cp); }
 uint16_t w_plat_htons(uint16_t v) { return htons(v); }
 int  w_plat_setsockopt(int s, int l, int o, const void* v, int n) { return setsockopt(s, l, o, v, n); }
+int w_plat_resolve_host(const char* host, char* buf, int sz) {
+    struct addrinfo hints, *res = NULL;
+    int r;
+    if (!host || !buf || sz <= 0) return -1;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    r = getaddrinfo(host, NULL, &hints, &res);
+    if (r != 0 || res == NULL) return -1;
+    {
+        struct sockaddr_in* sin = (struct sockaddr_in*)res->ai_addr;
+        const char* p = inet_ntop(AF_INET, &sin->sin_addr, buf, (socklen_t)sz);
+        freeaddrinfo(res);
+        return p ? 0 : -1;
+    }
+}
 #endif /* NET */
 
 
@@ -516,3 +575,86 @@ int   w_img_save_bmp(const char* p, int w, int h, int c, void* d) {
 
 #undef W_STUB
 #undef WLANG_WEAK
+
+/* ============================================================
+ *  ZLIB — 自实现最小 zlib 格式（DEFLATE stored block, BTYPE=00）
+ *  与 git 对象互操作：wit 写出的对象 = 合法 zlib 流，git 可解压读取。
+ *  说明：stored block 不压缩体积，但格式完全合法。
+ *        解压端仅支持 stored block（即 wit 自己写出的对象）；
+ *        git 默认的 dynamic-Huffman 压缩对象需完整 inflate，留待后续。
+ * ============================================================ */
+
+/* Adler-32 校验（zlib 流末尾必带，mod 65521） */
+static unsigned int _w_adler32(const unsigned char* data, int len) {
+    unsigned long s1 = 1;
+    unsigned long s2 = 0;
+    int i;
+    for (i = 0; i < len; i++) {
+        s1 = (s1 + data[i]) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    return (unsigned int)((s2 << 16) | s1);
+}
+
+/* 压缩：输出合法 zlib stored-block 流。返回写入 dst 的字节数，<0 失败。
+ * dstcap 须 >= 6 + srclen + 4（头 + 分块开销 + Adler32）。 */
+int w_zlib_compress(const unsigned char* src, int srclen, unsigned char* dst, int dstcap) {
+    int pos = 0;
+    int remaining = srclen;
+    int srcpos = 0;
+    if (dstcap < 6 + srclen + 4) return -1;
+    /* zlib 头：CMF=0x78(DEFLATE/32K)，FLG=0x9C */
+    dst[pos++] = 0x78;
+    dst[pos++] = 0x9C;
+    /* 分块 stored block（单块 <= 65535 字节） */
+    while (remaining > 0) {
+        int chunklen = remaining;
+        if (chunklen > 65535) chunklen = 65535;
+        int final = ((remaining - chunklen) == 0) ? 1 : 0;
+        int k;
+        dst[pos++] = (unsigned char)(final ? 0x01 : 0x00); /* BFINAL + BTYPE=00 */
+        dst[pos++] = (unsigned char)(chunklen & 0xFF);
+        dst[pos++] = (unsigned char)((chunklen >> 8) & 0xFF);
+        dst[pos++] = (unsigned char)((~chunklen) & 0xFF);
+        dst[pos++] = (unsigned char)((~chunklen >> 8) & 0xFF);
+        for (k = 0; k < chunklen; k++) dst[pos + k] = src[srcpos + k];
+        pos += chunklen;
+        srcpos += chunklen;
+        remaining -= chunklen;
+    }
+    {
+        unsigned int adler = _w_adler32(src, srclen);
+        dst[pos++] = (unsigned char)((adler >> 24) & 0xFF);
+        dst[pos++] = (unsigned char)((adler >> 16) & 0xFF);
+        dst[pos++] = (unsigned char)((adler >> 8) & 0xFF);
+        dst[pos++] = (unsigned char)(adler & 0xFF);
+    }
+    return pos;
+}
+
+/* 解压：仅支持 stored block（wit 自己写出的对象）。
+ * 返回原始数据长度，<0 失败（-2=非 stored block，-3=LEN/NLEN 不匹配）。 */
+int w_zlib_decompress(const unsigned char* src, int srclen, unsigned char* dst, int dstcap) {
+    int pos = 2; /* 跳过 zlib 头 2 字节 */
+    int dstpos = 0;
+    if (srclen < 2) return -1;
+    while (pos < srclen - 4) { /* 末尾留 4 字节 Adler32 */
+        unsigned char b = src[pos++];
+        int bfinal = b & 1;
+        int btype = (b >> 1) & 3;
+        int len, nlen, k;
+        if (btype != 0) return -2;
+        if (pos + 4 > srclen) return -1;
+        len = src[pos] | (src[pos + 1] << 8);
+        nlen = src[pos + 2] | (src[pos + 3] << 8);
+        pos += 4;
+        if ((len ^ 0xFFFF) != nlen) return -3;
+        if (dstpos + len > dstcap) return -4;
+        if (pos + len > srclen - 4) return -1;
+        for (k = 0; k < len; k++) dst[dstpos + k] = src[pos + k];
+        dstpos += len;
+        pos += len;
+        if (bfinal) break;
+    }
+    return dstpos;
+}
