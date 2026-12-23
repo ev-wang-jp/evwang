@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>任务进度 #{{ task.id }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span class="logo">evwang</span>
+      <span class="title">获客查询 Agent</span>
+    </div>
+    <div class="user-box">
+      <a href="/">返回</a>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="card">
+      <h2>任务 #{{ task.id }} - {{ task.keyword }}</h2>
+      <div style="margin-bottom:16px">
+        {% for p in task.platforms %}
+        <span class="tag tag-{{ p }}">{{ p }}</span>
+        {% endfor %}
+      </div>
+
+      <div style="margin-bottom:16px">
+        <div class="progress-bar-wrapper">
+          <div class="progress-bar" id="bar" style="width:5%">
+            <div class="progress-shine"></div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:baseline;margin-top:10px">
+          <span class="progress-num" id="pct">5%</span>
+          <span class="progress-detail" id="detail">已扫描 0 帖 · 命中 0 条意向评论</span>
+        </div>
+      </div>
+
+      <div class="status-msg" id="status-msg">
+        <span>正在抓取各平台数据，请稍候...</span>
+      </div>
+
+      <div style="font-size:13px;color:#909399;margin-top:16px">
+        <div>命中意向词：{{ task.hit_keywords | join('、') }}</div>
+        <div>单帖上限：{{ task.max_comments }} 条</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const taskId = {{ task.id }};
+    let progress = 5;
+
+    async function poll() {
+      try {
+        const res = await fetch(`/api/tasks/${taskId}/status`);
+        const data = await res.json();
+
+        const scanned = data.progress?.scanned_videos || 0;
+        const hit = data.progress?.hit_comments || 0;
+
+        let target = 8;
+        if (scanned > 0) target = Math.min(95, 20 + scanned * 10);
+        if (data.status === 'done') target = 100;
+        if (data.status === 'failed') target = 100;
+
+        // 缓动
+        const timer = setInterval(() => {
+          if (progress < target) {
+            progress += (target - progress) * 0.1;
+            document.getElementById('bar').style.width = progress + '%';
+            document.getElementById('pct').textContent = Math.round(progress) + '%';
+          } else if (progress < 95 && data.status === 'running') {
+            progress += 0.2;
+            document.getElementById('bar').style.width = progress + '%';
+            document.getElementById('pct').textContent = Math.round(progress) + '%';
+          }
+        }, 100);
+
+        document.getElementById('detail').textContent =
+          `已扫描 ${scanned} 帖 · 命中 ${hit} 条意向评论`;
+
+        if (data.status === 'done') {
+          document.getElementById('status-msg').innerHTML =
+            '<span style="color:#4ade80">任务已完成！正在跳转结果页...</span>';
+          setTimeout(() => location.href = `/tasks/${taskId}/result`, 1500);
+        } else if (data.status === 'failed') {
+          document.getElementById('status-msg').innerHTML =
+            '<span style="color:#f87171">任务执行失败</span>';
+          setTimeout(() => location.href = '/', 3000);
+        }
+      } catch (e) {}
+    }
+
+    poll();
+    setInterval(poll, 3000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>任务结果 #{{ task.id }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span class="logo">evwang</span>
+      <span class="title">获客查询 Agent</span>
+    </div>
+    <div class="user-box">
+      <a href="/" class="btn btn-secondary" style="padding:6px 16px;font-size:13px">新建任务</a>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="card">
+      <h2>任务 #{{ task.id }} - {{ task.keyword }}</h2>
+      <div style="font-size:13px;color:#909399">
+        平台：
+        {% for p in task.platforms %}<span class="tag tag-{{ p }}">{{ p }}</span>{% endfor %}
+        · 扫描 {{ task.progress.scanned_videos }} 帖
+        · 命中 {{ task.leads | length }} 条意向评论
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>意向客户列表</h2>
+      {% if task.leads %}
+      <table>
+        <thead>
+          <tr>
+            <th>平台</th>
+            <th>用户</th>
+            <th>意向评论</th>
+            <th>来源视频</th>
+            <th>命中词</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for lead in task.leads %}
+          <tr>
+            <td><span class="tag tag-{{ lead.platform }}">{{ lead.platform }}</span></td>
+            <td>{{ lead.comment_user }}</td>
+            <td>{{ lead.comment_text }}</td>
+            <td>{{ lead.video_title }}</td>
+            <td>{{ lead.matched_keyword }}</td>
+            <td><a href="{{ lead.video_url }}" target="_blank">原帖</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div style="text-align:center;padding:40px;color:#607080">暂无意向数据</div>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>

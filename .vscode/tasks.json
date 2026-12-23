@@ -1,0 +1,165 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "kernel/自举编译器",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-File", "${workspaceFolder}/script/kernel/kernel_assemble_build.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "kernel/WOS内核",
+            "type": "shell",
+            "command": "powershell",
+            "args": [
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-File", "${workspaceFolder}/script/kernel/kernel_os_build.ps1"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "backend/通用服务打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/backend/back_server_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "backend/通用服务部署",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/backend/back_server_install.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "backend/language_server打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/backend/back_language_server_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "backend/meal_server打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/backend/back_meal_server_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "backend/stock_server打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/backend/back_stock_server_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "frontend/assistant打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/frontend/front_assistant_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "frontend/factory打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/frontend/front_factory_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "frontend/web打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/frontend/front_web_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "frontend/leadapp打包",
+            "type": "shell",
+            "command": "C:/Program Files/Git/bin/bash.exe",
+            "args": [
+                "${workspaceFolder}/script/frontend/front_leadapp_build.sh"
+            ],
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        },
+        {
+            "label": "build/完整构建",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "kernel/自举编译器",
+                "kernel/WOS内核"
+            ],
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        }
+    ]
+}

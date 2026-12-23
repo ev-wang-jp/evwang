@@ -1,0 +1,48 @@
+{
+  "pages": [
+    // #ifdef APP-PLUS
+    {
+      "path": "pages/client/index/index",
+      "style": {
+        "navigationBarTitleText": "厂讯",
+        "navigationBarBackgroundColor": "#07c160"
+      }
+    },
+    {
+      "path": "pages/client/chat/chat",
+      "style": {
+        "navigationBarTitleText": "与管理员会话",
+        "navigationBarBackgroundColor": "#07c160"
+      }
+    },
+    {
+      "path": "pages/client/settings/settings",
+      "style": {
+        "navigationBarTitleText": "存储卡设置",
+        "navigationBarBackgroundColor": "#07c160"
+      }
+    },
+    // #endif
+    {
+      "path": "pages/admin/index/index",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/admin/devices/devices",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    },
+    {
+      "path": "pages/admin/chat/chat",
+      "style": {
+        "navigationStyle": "custom"
+      }
+    }
+  ],
+  "globalStyle": {
+    "backgroundColor": "#f5f6f8"
+  }
+}

@@ -1,0 +1,252 @@
+#pragma once
+#include <string>
+#include <vector>
+#include <memory>
+
+namespace wlang {
+
+// ---- 数据类型 ----
+enum class TypeKind {
+    U8, U16, U32, U64,
+    W8, W16, W32, W64,
+    Str,
+    Ptr,
+    Obj,
+    Void,
+};
+
+struct Type {
+    TypeKind kind = TypeKind::U32;
+    std::string objName;
+    bool isUnsigned() const {
+        return kind == TypeKind::U8 || kind == TypeKind::U16 ||
+               kind == TypeKind::U32 || kind == TypeKind::U64;
+    }
+    int size() const;
+    std::string name() const;
+    std::string cname() const;
+};
+
+// ---- Token ----
+enum class Tok {
+    End, Ident, Number, String,
+
+    // 关键字（原）
+    KImport, KFn, KIf, KElse, KWhile, KFor, KReturn,
+    KBreak, KContinue, KStruct, KObj, KAtExport, KAtExtern, KOut,
+    // 新增：异常
+    KThrow, KTry, KCatch, KFinally,
+    // 新增：并发
+    KGo, KChan, KSelect, KMutex, KWg, KAtomic, KYield, KSleep,
+    // 新增：GC
+    KGc, KStack, KNew, KCollect, KPin, KUnpin,
+    // 新增：unsafe
+    KUnsafe,
+    // 新增：channel 箭头
+    LArrowChan,    // <- （chan send/recv）
+
+    LParen, RParen, LBrace, RBrace, LBracket, RBracket,
+    Comma, Semicolon, Colon, Arrow, Dot, Amp, Star,
+
+    Plus, Minus, Star2, Slash, Percent,
+    Eq, EqEq, NotEq, Lt, Gt, Le, Ge,
+    And, Or, Not, Shl, Shr,
+    BitOr, BitXor, BitNot,
+
+    At, Unk
+};
+
+struct Token {
+    Tok kind = Tok::Unk;
+    std::string text;
+    unsigned long long ival = 0;
+    int line = 0;
+    int col = 0;
+};
+
+// ---- AST 节点 ----
+struct Expr;
+struct Stmt;
+struct FnDecl;
+struct ImportDecl;
+
+using ExprPtr   = std::unique_ptr<Expr>;
+using StmtPtr   = std::unique_ptr<Stmt>;
+
+enum class ExprKind {
+    IntLit, StrLit, Var,
+    Bin, Unary, Call, Assign,
+    Cast, Index, Member,
+    MethodCall,
+    Star,
+    // 新增
+    GcNew,          // gc new T / gc new T(args...)
+    StackNew,       // stack new T
+    ChanMake,       // chan(elemSize, cap)
+    ChanRecv,       // <- ch  (recv from channel)
+    GoCall,         // go fn(args...)
+};
+
+struct Expr {
+    ExprKind kind;
+    Type type;
+    int line = 0;
+
+    unsigned long long ival = 0;
+    std::string str;
+    std::string name;
+    Tok op = Tok::Unk;
+    ExprPtr lhs, rhs;
+    Tok unop = Tok::Unk;
+    ExprPtr operand;
+    std::string callee;
+    std::vector<ExprPtr> args;
+    bool isExtern = false;
+    ExprPtr target;
+    Type castType;
+    ExprPtr castSrc;
+    ExprPtr base, index;
+    ExprPtr object;
+    std::string member;
+
+    // GcNew / StackNew
+    Type allocType;         // 要分配的类型（Obj / U32 等）
+    std::vector<ExprPtr> allocArgs;  // 构造参数（可选）
+
+    // ChanMake
+    std::string chanElemType;
+    ExprPtr chanCap;
+
+    // ChanRecv
+    ExprPtr recvChan;
+
+    // GoCall
+    std::string goCallee;
+    std::vector<ExprPtr> goArgs;
+};
+
+enum class StmtKind {
+    ExprStmt, LetStmt, ReturnStmt,
+    IfStmt, WhileStmt, ForStmt, Block,
+    BreakStmt, ContinueStmt, PrintStmt,
+    // 新增
+    ThrowStmt,
+    TryStmt,
+    UnsafeStmt,
+    ChanSendStmt,
+    GoStmt,
+    GcStmt,        // gc collect; / gc pin x; / gc unpin x;
+    MutexStmt,     // m.lock(); / m.unlock(); —— 也可走 MethodCall
+    WgStmt,        // wg.add(delta); / wg.done(); / wg.wait(); —— 也可走 MethodCall
+};
+
+struct Stmt {
+    StmtKind kind;
+    int line = 0;
+
+    ExprPtr expr;
+    Type letType;
+    bool hasType = false;
+    std::string letName;
+    ExprPtr init;
+    int arraySize = 0;
+    std::vector<ExprPtr> printItems;
+    ExprPtr retExpr;
+    ExprPtr cond;
+    StmtPtr thenBranch, elseBranch;
+    ExprPtr loopCond;
+    StmtPtr loopBody;
+    StmtPtr forInit; ExprPtr forUpdate;
+    std::vector<StmtPtr> body;
+    bool isForInitExpr = false;
+
+    // ThrowStmt
+    ExprPtr throwCode;        // 错误码（必填）
+    ExprPtr throwValue;       // 附加值（可选）
+
+    // TryStmt
+    StmtPtr tryBody;                          // try { ... }
+    std::vector<std::string> catchVarNames;   // catch 块的异常变量名（可为 "" 表示不绑定）
+    std::vector<ExprPtr>     catchCodeFilter; // 对应 catch 块匹配的错误码（可为空=catch-all）
+    std::vector<StmtPtr>     catchBodies;     // 各 catch 块体
+    StmtPtr finallyBody;                      // finally { ... }（可为空）
+
+    // UnsafeStmt
+    StmtPtr unsafeBody;
+
+    // ChanSendStmt：ch <- expr;
+    ExprPtr sendChan;
+    ExprPtr sendValue;
+
+    // GoStmt：go fn(args...);
+    std::string goCallee;
+    std::vector<ExprPtr> goArgs;
+
+    // GcStmt
+    enum GcSub { Collect, Pin, Unpin } gcSub = Collect;
+    ExprPtr gcExpr;   // pin/unpin 目标变量
+
+    // MutexStmt / WgStmt —— 统一用 MethodCall 或走这里的专用字段
+};
+
+struct Param {
+    Type type;
+    std::string name;
+    bool isArray = false;
+};
+
+struct FnDecl {
+    std::string name;
+    bool isExtern = false;
+    bool isExport = false;
+    bool variadic = false;
+    Type retType;
+    bool retDeclared = false;
+    std::vector<Param> params;
+    StmtPtr body;
+    int line = 0;
+};
+
+struct ImportDecl {
+    std::string module;
+};
+
+struct FnSig {
+    std::string name;
+    bool isExtern = false;
+    bool isExport = false;
+    bool variadic = false;
+    Type retType;
+    std::vector<Param> params;
+    int line = 0;
+};
+
+struct ObjField {
+    Type type;
+    std::string name;
+};
+struct ObjDecl {
+    std::string name;
+    std::vector<ObjField> fields;
+    std::vector<FnDecl> methods;
+    int line = 0;
+};
+
+struct Module {
+    std::vector<ImportDecl> imports;
+    std::vector<FnSig> exports;
+    std::vector<FnDecl> funcs;
+    std::vector<ObjDecl> objs;
+    std::vector<StmtPtr> globalInit;
+};
+
+
+struct LocalInfo {
+    int offset = 0;
+    bool isParam = false;
+    bool isArray = false;
+    int elemCount = 0;
+    Type type;
+};
+
+} // namespace wlang

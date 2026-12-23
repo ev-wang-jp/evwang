@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# EVANG 主服务安装脚本
+# 用法：sudo bash script/backend/back_server_install.sh [--data-root DIR]
+#   运行即：停旧服务 → 删旧二进制与前端 → 装新主服务二进制 + systemd 单元 + 前端
+#   数据目录（db/main db/stock db/lang db/meal res/files res/videos res/softwares res/showcases services logs）与 config.conf 保留不动。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ROOT="${EVWANG_DATA_ROOT:-/home/user/data}"
+EVWANG_USER="evwang"
+
+BIN_SRC="$PROJECT_ROOT/output/backend/main_server"
+WEB_SRC="$PROJECT_ROOT/output/frontend/web"
+CONFIG_TEMPLATE="$SCRIPT_DIR/config.example.conf"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --data-root) ROOT="${2%/}"; shift 2 ;;
+    -h|--help)
+      echo "sudo bash script/backend/back_server_install.sh [--data-root DIR]"
+      exit 0 ;;
+    *) echo "未知参数: $1"; exit 1 ;;
+  esac
+done
+
+if [[ $EUID -ne 0 ]]; then
+  echo "错误: 请用 root 或 sudo 运行"
+  echo "   sudo bash script/backend/back_server_install.sh --data-root $ROOT"
+  exit 1
+fi
+
+if [ ! -x "$BIN_SRC" ]; then
+  echo "错误: 未找到 $BIN_SRC。请先运行 bash script/backend/back_server_build.sh"
+  exit 1
+fi
+
+ROOT="${ROOT%/}"
+
+echo "==> 目标根目录: $ROOT"
+
+# ---- 1. 停掉旧服务 + 残留进程 ----
+echo "==> 停止旧服务"
+systemctl stop main_server 2>/dev/null || true
+# 兜底：杀残留二进制，防止端口被占用
+pkill -x main_server 2>/dev/null || true
+# 旧版遗留单元（evwangd / evwang 等）一并清掉
+for old in /etc/systemd/system/evwang*.service /etc/systemd/system/evwangd*.service \
+           /lib/systemd/system/evwang*.service /lib/systemd/system/evwangd*.service; do
+  [ -f "$old" ] || continue
+  u="$(basename "$old")"
+  case "$u" in main_server.service) continue ;; esac
+  systemctl stop "$u" 2>/dev/null || true
+  systemctl disable "$u" 2>/dev/null || true
+  rm -f "$old"
+done
+pkill -x evwangd 2>/dev/null || true
+pkill -x evwang-shell 2>/dev/null || true
+
+# ---- 2. 删旧二进制 + 旧前端（数据不动） ----
+echo "==> 清理旧二进制 / 前端"
+rm -f /etc/systemd/system/main_server.service
+rm -rf "$ROOT/bin/main_server" "$ROOT/web"
+rm -f /usr/local/bin/evwangd /usr/local/bin/evwang-shell
+rm -rf /opt/evwang /etc/evwang
+
+systemctl daemon-reload
+
+# ---- 3. 建用户 + 单根目录（已有则不重建） ----
+echo "==> 创建运行账号与根目录"
+id -u "$EVWANG_USER" >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin "$EVWANG_USER"
+# 让账号能穿越父目录
+d="$ROOT"
+while [[ "$d" != "/" && "$d" != "." ]]; do
+  chmod o+x "$d" 2>/dev/null || true
+  d="$(dirname "$d")"
+done
+
+mkdir -p "$ROOT"/{bin,web,config,logs,services} \
+         "$ROOT"/db/{main,stock,lang,meal} \
+         "$ROOT"/res/{files,videos,softwares,showcases,meal/{ingredients,seasonings,dishes}}
+
+# ---- 4. 装主服务二进制 ----
+echo "==> 安装主服务 -> $ROOT/bin/main_server"
+install -m 0755 "$BIN_SRC" "$ROOT/bin/main_server"
+
+# ---- 5. config.conf ----
+if [ ! -f "$ROOT/config/config.conf" ]; then
+  echo "==> 生成配置 -> $ROOT/config/config.conf"
+  JWT_SECRET="$(openssl rand -hex 32)"
+  if [ -f "$CONFIG_TEMPLATE" ]; then
+    sed -e "s|^data_root.*|data_root = $ROOT|" \
+        -e "s|^jwt_secret.*|jwt_secret = $JWT_SECRET|" \
+        -e "s|^http.bind.*|http.bind = 0.0.0.0|" \
+        -e "s|^http.port.*|http.port = 80|" \
+        -e "s|^http.static_root.*|http.static_root = $ROOT/web|" \
+        "$CONFIG_TEMPLATE" | tr -d '\r' > "$ROOT/config/config.conf"
+  else
+    cat > "$ROOT/config/config.conf" <<EOF
+data_root        = $ROOT
+http.bind        = 0.0.0.0
+http.port        = 80
+http.stock_port  = 8000
+http.language_port = 8001
+http.meal_port  = 8002
+http.static_root = $ROOT/web
+jwt_secret       = $JWT_SECRET
+EOF
+  fi
+else
+  echo "==> 复用已有 config.conf（保留原 jwt_secret）"
+  # 主服务入口统一监听 0.0.0.0:80（与全新安装一致）。
+  # 旧配置可能残留 http.bind=127.0.0.1 / http.port=8080 或缺省，导致外部访问 80 端口被拒。
+  if grep -q '^http.bind' "$ROOT/config/config.conf"; then
+    sed -i 's|^http\.bind.*|http.bind = 0.0.0.0|' "$ROOT/config/config.conf"
+  else
+    echo 'http.bind = 0.0.0.0' >> "$ROOT/config/config.conf"
+  fi
+  if grep -q '^http.port' "$ROOT/config/config.conf"; then
+    sed -i 's|^http\.port.*|http.port = 80|' "$ROOT/config/config.conf"
+  else
+    echo 'http.port = 80' >> "$ROOT/config/config.conf"
+  fi
+  # 确保子服务端口项存在
+  grep -q '^http.stock_port' "$ROOT/config/config.conf" || \
+    echo 'http.stock_port = 8000' >> "$ROOT/config/config.conf"
+  grep -q '^http.language_port' "$ROOT/config/config.conf" || \
+    echo 'http.language_port = 8001' >> "$ROOT/config/config.conf"
+  grep -q '^http.meal_port' "$ROOT/config/config.conf" || \
+    echo 'http.meal_port = 8002' >> "$ROOT/config/config.conf"
+fi
+
+# ---- 6. systemd 单元 ----
+echo "==> 安装 main_server.service"
+cat > /etc/systemd/system/main_server.service <<EOF
+[Unit]
+Description=EVANG main server (single-root at $ROOT)
+After=network.target
+
+[Service]
+User=$EVWANG_USER
+ExecStart=$ROOT/bin/main_server -c $ROOT/config/config.conf
+Restart=always
+RestartSec=3
+# 绑定低端口 + 操作系统防火墙（iptables/nft），供「网络网关」页放行/关闭子服务端口
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ---- 7. 前端静态页 ----
+echo "==> 部署前端 -> $ROOT/web/"
+if [ -f "$WEB_SRC/index.html" ]; then
+  cp -r "$WEB_SRC/." "$ROOT/web/"
+else
+  echo "  警告: $WEB_SRC/index.html 不存在（请先运行 front_web_build.sh），跳过前端部署"
+fi
+
+# ---- 8. 权限 + 启动 ----
+chown -R "$EVWANG_USER":"$EVWANG_USER" "$ROOT"
+chmod 750 "$ROOT"
+
+systemctl daemon-reload
+systemctl enable main_server 2>/dev/null || true
+systemctl start main_server
+
+if systemctl is-active --quiet main_server; then
+  echo
+  echo "===> 安装完成"
+  echo "根目录: $ROOT  (bin / web / config / db / res / services / logs …)"
+  echo "主服务 systemd: main_server.service"
+  echo "访问: http://服务器IP"
+else
+  echo
+  echo "!! main_server 启动失败，请查看: sudo systemctl status main_server"
+  exit 1
+fi

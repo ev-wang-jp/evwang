@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>获客查询 Agent</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span class="logo">evwang</span>
+      <span class="title">获客查询 Agent</span>
+    </div>
+    <div class="user-box">
+      <span class="username">{{ user }}</span>
+      <a href="/logout">退出</a>
+    </div>
+  </div>
+
+  <div class="container">
+    <div class="card">
+      <h2>新建获客任务</h2>
+      <form method="post" action="/tasks">
+        <div class="form-row">
+          <label>关键词</label>
+          <input type="text" name="keyword" placeholder="如：装修、奶茶加盟、软件定制" required>
+        </div>
+        <div class="form-row">
+          <label>目标平台（逗号分隔）</label>
+          <input type="text" name="platforms" value="bilibili,douyin,kuaishou,xiaohongshu">
+          <div class="hint">bilibili, douyin, kuaishou, xiaohongshu</div>
+        </div>
+        <div class="form-row">
+          <label>命中意向词（每行一个）</label>
+          <textarea name="hit_keywords">多少钱
+怎么联系
+价格
+求联系方式</textarea>
+        </div>
+        <div class="form-row">
+          <label>单帖评论上限</label>
+          <input type="number" name="max_comments" value="50" min="10" max="500">
+        </div>
+        <div class="form-row">
+          <button type="submit" class="btn">开始获客查询</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>任务记录</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>关键词</th><th>平台</th><th>状态</th><th>扫描</th><th>命中</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for t in tasks %}
+          <tr>
+            <td>{{ t.id }}</td>
+            <td>{{ t.keyword }}</td>
+            <td>
+              {% for p in t.platforms %}
+              <span class="tag tag-{{ p }}">{{ p }}</span>
+              {% endfor %}
+            </td>
+            <td><span class="tag tag-{{ t.status }}">{{ t.status }}</span></td>
+            <td>{{ t.progress.scanned_videos }}</td>
+            <td>{{ t.progress.hit_comments }}</td>
+            <td>
+              {% if t.status == 'done' %}
+              <a href="/tasks/{{ t.id }}/result">查看结果</a>
+              {% elif t.status == 'running' or t.status == 'pending' %}
+              <a href="/tasks/{{ t.id }}/progress">进度</a>
+              {% else %}
+              <a href="/tasks/{{ t.id }}/progress">详情</a>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>

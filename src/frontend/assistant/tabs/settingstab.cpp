@@ -1,0 +1,446 @@
+#include "settingstab.h"
+#include "../common/appsettings.h"
+#include "languagetab.h"
+
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QCheckBox>
+#include <QGroupBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QMessageBox>
+#include <QTabWidget>
+#include <QSpinBox>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QFormLayout>
+#include <QTimer>
+
+SettingsTab::SettingsTab(QWidget *parent)
+    : QWidget(parent)
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(8, 8, 8, 8);
+    root->setSpacing(8);
+
+    auto *title = new QLabel("运行设置");
+    title->setStyleSheet("font-size:17px;font-weight:bold;color:#e6e6e6;");
+    root->addWidget(title);
+
+    auto *tabs = new QTabWidget();
+    tabs->setStyleSheet(
+        "QTabWidget::pane{border:1px solid #30363d;background:#0d1117;}"
+        "QTabBar::tab{background:#161b22;color:#8b95a1;padding:8px 16px;margin-right:2px;}"
+        "QTabBar::tab:selected{background:#0d1117;color:#e6e6e6;border-bottom:2px solid #58a6ff;}");
+
+    // ── 用户 ──
+    auto *userTab = new QWidget;
+    {
+        auto *ul = new QVBoxLayout(userTab);
+        ul->setContentsMargins(12, 12, 12, 12);
+        ul->setSpacing(12);
+        auto *grp = new QGroupBox("账号");
+        grp->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl = new QVBoxLayout(grp);
+        auto *tip = new QLabel("账号登录 / 激活请在「用户」主页操作，此处暂无独立配置项。");
+        tip->setWordWrap(true);
+        tip->setStyleSheet("color:#8b95a1;");
+        gl->addWidget(tip);
+        ul->addWidget(grp);
+        ul->addStretch(1);
+    }
+    tabs->addTab(userTab, "用户");
+
+    // ── 系统 ──
+    auto *sysTab = new QWidget;
+    {
+        auto *sl = new QVBoxLayout(sysTab);
+        sl->setContentsMargins(12, 12, 12, 12);
+        sl->setSpacing(12);
+        auto *box = new QGroupBox("自动刷新");
+        box->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl = new QVBoxLayout(box);
+        addBoolRowDefaultOff(AppSettings::keyProcess(), "进程 CPU 占用自动刷新", gl);
+        sl->addWidget(box);
+        sl->addStretch(1);
+    }
+    tabs->addTab(sysTab, "系统");
+
+    // ── 远程 ──
+    auto *remoteTab = new QWidget;
+    {
+        auto *rl = new QVBoxLayout(remoteTab);
+        rl->setContentsMargins(12, 12, 12, 12);
+        rl->setSpacing(12);
+
+        auto *box1 = new QGroupBox("登录默认值");
+        box1->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl1 = new QVBoxLayout(box1);
+        addStringRow(AppSettings::keyRemoteUser(), "默认用户名", gl1);
+        addPortRow(AppSettings::keyRemotePort(), "默认端口", gl1);
+        rl->addWidget(box1);
+
+        auto *box2 = new QGroupBox("连接记录");
+        box2->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl2 = new QVBoxLayout(box2);
+        addBoolRowDefaultOff(AppSettings::keyRemoteSaveHistory(), "保存最近连接记录", gl2);
+        addBoolRowDefaultOff(AppSettings::keyRemoteRememberPwd(), "记住密码（仅本地加密存储）", gl2);
+        rl->addWidget(box2);
+        rl->addStretch(1);
+    }
+    tabs->addTab(remoteTab, "远程");
+
+    // ── 分析 ──
+    auto *analysisTab = new QWidget;
+    {
+        auto *al = new QVBoxLayout(analysisTab);
+        al->setContentsMargins(12, 12, 12, 12);
+        al->setSpacing(12);
+        auto *box = new QGroupBox("代码分析");
+        box->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl = new QVBoxLayout(box);
+        addBoolRowDefaultOff(AppSettings::keyAnalysisAutoScan(), "拖入文件夹后自动扫描分类", gl);
+        al->addWidget(box);
+        al->addStretch(1);
+    }
+    tabs->addTab(analysisTab, "分析");
+
+    // ── 文件 ──
+    auto *fileTab = new QWidget;
+    {
+        auto *fl = new QVBoxLayout(fileTab);
+        fl->setContentsMargins(12, 12, 12, 12);
+        fl->setSpacing(12);
+
+        auto *box1 = new QGroupBox("浏览行为");
+        box1->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl1 = new QVBoxLayout(box1);
+        addBoolRowDefaultOff(AppSettings::keyFileSaveHistory(), "保存浏览历史", gl1);
+        addBoolRowDefaultOff(AppSettings::keyFileShowHidden(), "显示隐藏文件", gl1);
+        fl->addWidget(box1);
+
+        auto *box2 = new QGroupBox("日志");
+        box2->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl2 = new QVBoxLayout(box2);
+        addBoolRowDefaultOff(AppSettings::keyLogTail(), "日志自动尾随(tail -f)", gl2);
+        fl->addWidget(box2);
+        fl->addStretch(1);
+    }
+    tabs->addTab(fileTab, "文件");
+
+    // ── 黑客 ──
+    auto *hackerTab = new QWidget;
+    {
+        auto *hl = new QVBoxLayout(hackerTab);
+        hl->setContentsMargins(12, 12, 12, 12);
+        hl->setSpacing(12);
+        auto *grp = new QGroupBox("安全测试");
+        grp->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl = new QVBoxLayout(grp);
+        auto *tip = new QLabel("黑客工具的端口扫描、漏洞检测等参数请在各工具页面直接配置。\n"
+                               "所有操作需确保已获得目标系统的合法授权。");
+        tip->setWordWrap(true);
+        tip->setStyleSheet("color:#8b95a1;");
+        gl->addWidget(tip);
+        hl->addWidget(grp);
+        hl->addStretch(1);
+    }
+    tabs->addTab(hackerTab, "黑客");
+
+    // ── 沟通 ──
+    auto *commTab = new QWidget;
+    {
+        auto *cl = new QVBoxLayout(commTab);
+        cl->setContentsMargins(12, 12, 12, 12);
+        cl->setSpacing(12);
+        auto *msg = new QGroupBox("消息");
+        msg->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *ml = new QVBoxLayout(msg);
+        addBoolRowDefaultOff(AppSettings::keyChatAutoScroll(), "新消息自动滚动到底部", ml);
+        cl->addWidget(msg);
+
+        auto *vid = new QGroupBox("直播/会议");
+        vid->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *vl = new QVBoxLayout(vid);
+        addBoolRowDefaultOff(AppSettings::keyVideoAutoCam(), "进入直播自动开启摄像头", vl);
+        addBoolRowDefaultOff(AppSettings::keyVideoAutoMic(), "进入直播自动开启麦克风", vl);
+        cl->addWidget(vid);
+        cl->addStretch(1);
+    }
+    tabs->addTab(commTab, "沟通");
+
+    // ── 工具 ──
+    auto *toolTab = new QWidget;
+    {
+        auto *tl = new QVBoxLayout(toolTab);
+        tl->setContentsMargins(12, 12, 12, 12);
+        tl->setSpacing(12);
+        auto *box = new QGroupBox("自动刷新");
+        box->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                           "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *gl = new QVBoxLayout(box);
+        addBoolRowDefaultOff(AppSettings::keySerial(), "串口端口自动刷新", gl);
+        addBoolRowDefaultOff(AppSettings::keyColorPicker(), "屏幕取色实时抓屏", gl);
+        tl->addWidget(box);
+        tl->addStretch(1);
+    }
+    tabs->addTab(toolTab, "工具");
+
+    // ── 娱乐 ──
+    auto *funTab = new QWidget;
+    {
+        auto *fl = new QVBoxLayout(funTab);
+        fl->setContentsMargins(12, 12, 12, 12);
+        fl->setSpacing(12);
+
+        auto *stock = new QGroupBox("股市");
+        stock->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                             "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *sgl = new QVBoxLayout(stock);
+        addBoolRowDefaultOff(AppSettings::keyStock(), "行情自动刷新", sgl);
+        addStringRow(AppSettings::keyStockServer(), "行情服务器", sgl);
+        fl->addWidget(stock);
+
+        auto *lang = new QGroupBox("语言");
+        lang->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *lgl = new QVBoxLayout(lang);
+        auto *row = new QHBoxLayout();
+        auto *syncBtn = new QPushButton("更新词库");
+        syncBtn->setCursor(Qt::PointingHandCursor);
+        syncBtn->setStyleSheet("padding:7px 22px;background:#2b6cb0;color:#fff;border-radius:6px;");
+        connect(syncBtn, &QPushButton::clicked, this, [this]() {
+            QString err;
+            const int added = LanguageTab::syncVocabFromBackend(&err);
+            if (added < 0) {
+                QMessageBox::warning(this, QStringLiteral("更新词库"), err);
+                return;
+            }
+            QMessageBox::information(this, QStringLiteral("更新词库"),
+                QStringLiteral("已从后端同步 %1 条词条。").arg(added));
+        });
+        row->addWidget(syncBtn);
+        row->addStretch();
+        lgl->addLayout(row);
+        fl->addWidget(lang);
+
+        auto *game = new QGroupBox("游戏 · 英雄联盟");
+        game->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+        auto *ggl = new QVBoxLayout(game);
+        addStringRow(AppSettings::keyLeagueDir(), "客户端目录", ggl);
+        addBoolRowDefaultOff(AppSettings::keyLeagueAutoStart(), "启动时自动拉起客户端", ggl);
+        fl->addWidget(game);
+
+        fl->addStretch(1);
+    }
+    tabs->addTab(funTab, "娱乐");
+
+    // ── 智能体（放最后）──
+    auto *aiTab = new QWidget;
+    {
+        auto *al = new QVBoxLayout(aiTab);
+        al->setContentsMargins(12, 12, 12, 12);
+        al->setSpacing(12);
+        addAiSection(al);
+        al->addStretch(1);
+    }
+    tabs->addTab(aiTab, "智能体");
+
+    root->addWidget(tabs, 1);
+}
+
+void SettingsTab::addBoolRow(const QString &key, const QString &label, QVBoxLayout *target)
+{
+    auto *cfg = AppSettings::instance();
+    auto *cb = new QCheckBox(label);
+    cb->setStyleSheet("QCheckBox{color:#c9d1d9;}");
+    cb->setChecked(cfg->boolValue(key));
+    connect(cb, &QCheckBox::toggled, this, [cfg, key](bool on) {
+        cfg->setBoolValue(key, on);
+    });
+    target->addWidget(cb);
+}
+
+void SettingsTab::addBoolRowDefaultOff(const QString &key, const QString &label, QVBoxLayout *target)
+{
+    auto *cfg = AppSettings::instance();
+    auto *cb = new QCheckBox(label);
+    cb->setStyleSheet("QCheckBox{color:#c9d1d9;}");
+    cb->setChecked(cfg->boolValue(key, false));
+    connect(cb, &QCheckBox::toggled, this, [cfg, key](bool on) {
+        cfg->setBoolValue(key, on);
+    });
+    target->addWidget(cb);
+}
+
+void SettingsTab::addStringRow(const QString &key, const QString &label, QVBoxLayout *target)
+{
+    auto *cfg = AppSettings::instance();
+    auto *row = new QHBoxLayout();
+    auto *lbl = new QLabel(label + ":");
+    lbl->setStyleSheet("color:#8b95a1;");
+    row->addWidget(lbl);
+    auto *edit = new QLineEdit(cfg->stringValue(key));
+    edit->setClearButtonEnabled(true);
+    edit->setStyleSheet("QLineEdit{background:#0d1117;color:#e6edf5;border:1px solid #30363d;"
+                        "border-radius:6px;padding:6px 10px;}");
+    row->addWidget(edit, 1);
+    connect(edit, &QLineEdit::editingFinished, this, [cfg, key, edit]() {
+        cfg->setStringValue(key, edit->text().trimmed());
+    });
+    target->addLayout(row);
+}
+
+void SettingsTab::addPortRow(const QString &key, const QString &label, QVBoxLayout *target)
+{
+    auto *cfg = AppSettings::instance();
+    auto *row = new QHBoxLayout();
+    auto *lbl = new QLabel(label + ":");
+    lbl->setStyleSheet("color:#8b95a1;");
+    row->addWidget(lbl);
+    auto *spin = new QSpinBox();
+    spin->setRange(1, 65535);
+    spin->setValue(cfg->stringValue(key, "22").toInt());
+    spin->setStyleSheet("QSpinBox{background:#0d1117;color:#e6edf5;border:1px solid #30363d;"
+                        "border-radius:6px;padding:4px 8px;}");
+    row->addWidget(spin, 1);
+    connect(spin, &QSpinBox::editingFinished, this, [cfg, key, spin]() {
+        cfg->setStringValue(key, QString::number(spin->value()));
+    });
+    target->addLayout(row);
+}
+
+void SettingsTab::addAiSection(QVBoxLayout *mainLayout)
+{
+    auto *cfg = AppSettings::instance();
+
+    // ── 模型配置区 ──
+    auto *group = new QGroupBox("AI 接口配置");
+    group->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                         "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+    auto *gl = new QVBoxLayout(group);
+    gl->setSpacing(10);
+
+    // 模型选择
+    auto *modelRow = new QHBoxLayout();
+    auto *lblModel = new QLabel("默认模型:");
+    lblModel->setStyleSheet("color:#8b95a1;");
+    modelRow->addWidget(lblModel);
+    m_model = new QComboBox();
+    m_model->setStyleSheet("QComboBox{background:#0d1117;color:#e6edf5;border:1px solid #30363d;"
+                           "border-radius:6px;padding:6px 10px;min-width:200px;}");
+    const auto presets = cfg->aiPresets();
+    for (const auto &p : presets)
+        m_model->addItem(p.name);
+    const QString saved = cfg->aiModel();
+    const int idx = m_model->findText(saved);
+    m_model->setCurrentIndex(idx < 0 ? 0 : idx);
+    modelRow->addWidget(m_model, 1);
+    gl->addLayout(modelRow);
+
+    // API Key
+    auto *keyRow = new QHBoxLayout();
+    auto *lblKey = new QLabel("API Key:");
+    lblKey->setStyleSheet("color:#8b95a1;");
+    keyRow->addWidget(lblKey);
+    m_apiKey = new QLineEdit();
+    m_apiKey->setEchoMode(QLineEdit::Password);
+    m_apiKey->setPlaceholderText("输入 API Key，点击保存后生效");
+    m_apiKey->setText(cfg->aiApiKey());
+    m_apiKey->setStyleSheet("QLineEdit{background:#0d1117;color:#e6edf5;border:1px solid #30363d;"
+                            "border-radius:6px;padding:6px 10px;}");
+    keyRow->addWidget(m_apiKey, 1);
+    gl->addLayout(keyRow);
+
+    // 显示/隐藏 Key 按钮
+    auto *toggleBtn = new QPushButton("显示");
+    toggleBtn->setCheckable(true);
+    toggleBtn->setStyleSheet("QPushButton{background:#21262d;color:#8b95a1;border:1px solid #30363d;"
+                            "border-radius:6px;padding:6px 12px;}"
+                            "QPushButton:checked{background:#30363d;color:#e6e6e6;}");
+    connect(toggleBtn, &QPushButton::toggled, this, [this, toggleBtn](bool show) {
+        m_apiKey->setEchoMode(show ? QLineEdit::Normal : QLineEdit::Password);
+        toggleBtn->setText(show ? "隐藏" : "显示");
+    });
+    keyRow->addWidget(toggleBtn);
+
+    // 保存按钮
+    auto *saveRow = new QHBoxLayout();
+    saveRow->addStretch(1);
+    auto *saveBtn = new QPushButton("💾 保存配置");
+    saveBtn->setCursor(Qt::PointingHandCursor);
+    saveBtn->setStyleSheet("QPushButton{background:#238636;color:#fff;border:none;border-radius:6px;"
+                           "padding:8px 24px;font-size:13px;font-weight:bold;}"
+                           "QPushButton:hover{background:#2ea043;}");
+    auto *saveTip = new QLabel("");
+    saveTip->setStyleSheet("color:#3fb950;font-size:12px;");
+    connect(saveBtn, &QPushButton::clicked, this, [this, cfg, saveTip]() {
+        cfg->setAiModel(m_model->currentText());
+        cfg->setAiApiKey(m_apiKey->text().trimmed());
+        saveTip->setText("✓ 已保存，立即生效");
+        QTimer::singleShot(3000, saveTip, [saveTip]() { saveTip->setText(""); });
+    });
+    saveRow->addWidget(saveTip);
+    saveRow->addWidget(saveBtn);
+    gl->addLayout(saveRow);
+
+    mainLayout->addWidget(group);
+
+    // ── 模型策略表 ──
+    auto *tableGroup = new QGroupBox("当前模型策略（模型 → 供应商映射）");
+    tableGroup->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
+                             "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
+    auto *tgl = new QVBoxLayout(tableGroup);
+
+    auto *table = new QTableWidget(AppSettings::aiPresets().size(), 3);
+    table->setStyleSheet(
+        "QTableWidget{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;gridline-color:#21262d;}"
+        "QHeaderView::section{background:#161b22;color:#8b95a1;border:none;padding:6px;"
+        "border-right:1px solid #21262d;border-bottom:1px solid #30363d;}");
+    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    table->setHorizontalHeaderLabels({"模型名称", "供应商", "状态"});
+    table->verticalHeader()->setVisible(false);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+
+    const QString currentModel = cfg->aiModel();
+    int row = 0;
+    for (const auto &p : AppSettings::aiPresets()) {
+        auto *nameItem = new QTableWidgetItem(p.name);
+        auto *providerItem = new QTableWidgetItem(p.provider);
+        auto *statusItem = new QTableWidgetItem(p.name == currentModel ? "● 当前使用" : "○ 可用");
+        if (p.name == currentModel) {
+            nameItem->setForeground(QBrush(QColor("#58a6ff")));
+            statusItem->setForeground(QBrush(QColor("#3fb950")));
+        }
+        table->setItem(row, 0, nameItem);
+        table->setItem(row, 1, providerItem);
+        table->setItem(row, 2, statusItem);
+        row++;
+    }
+    table->resizeRowsToContents();
+    tgl->addWidget(table);
+
+    auto *hint = new QLabel("💡 说明：API Key 是全局共用的，后端会根据所选模型自动路由到对应供应商。\n"
+                            "如果某个模型报 401 错误，请检查该供应商的 Key 是否有效。");
+    hint->setWordWrap(true);
+    hint->setStyleSheet("color:#8b95a1;font-size:12px;padding:4px 0;");
+    tgl->addWidget(hint);
+
+    mainLayout->addWidget(tableGroup);
+}
