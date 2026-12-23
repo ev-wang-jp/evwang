@@ -132,10 +132,10 @@ void McEmitter::addReloc(const std::string& target, McRelocKind kind, int32_t ad
 }
 
 void McEmitter::addImport(const std::string& name, const std::string& dll) {
-    std::string eff = dll.empty() ? "msvcrt.dll" : dll;
+    std::string eff = dll.empty() ? "kernel32.dll" : dll;
     for (auto& imp : imports_) {
         if (imp.name == name) {
-            if (eff != "msvcrt.dll") imp.dll = eff;
+            if (eff != "kernel32.dll") imp.dll = eff;
             return;
         }
     }
@@ -537,7 +537,10 @@ void McEmitter::emitCmpRegReg64(int a, int b) {
 
 void McEmitter::emitTestRegReg64(int a, int b) {
     if (asmDebug_) asmListing_ += "    test " + std::string(kRegNames[a]) + ", " + std::string(kRegNames[b]) + "\n";
-    put8(0x48);
+    uint8_t rex = 0x48;
+    if (isExtReg(a)) rex |= 0x44;
+    if (isExtReg(b)) rex |= 0x41;
+    put8(rex);
     put8(0x85);
     put8(modrm(3, b & 7, a & 7));
 }
@@ -669,6 +672,13 @@ void McEmitter::emitJmp(const std::string& label) {
     put8(0xe9); addReloc(label, R_X86_64_PC32); put32(0);
 }
 
+void McEmitter::emitJmpIndirect(const std::string& externName) {
+    if (asmDebug_) asmListing_ += "    jmp qword [rip + " + externName + "@IAT]\n";
+    put8(0xff); put8(0x25); addReloc(externName, R_X86_64_IAT);
+    put8(0x00); put8(0x00); put8(0x00); put8(0x00);
+    externs_[externName] = 0;
+}
+
 void McEmitter::emitJz(const std::string& label) {
     if (asmDebug_) asmListing_ += "    jz " + label + "\n";
     put8(0x0f); put8(0x84); addReloc(label, R_X86_64_PC32); put32(0);
@@ -734,6 +744,10 @@ void McEmitter::emitCallIndirect(const std::string& externName) {
     externs_[externName] = 0;
 }
 
+void McEmitter::emitCallReg(int reg) {
+    put8(0xFF); put8(modrm(3, 2, reg));
+}
+
 void McEmitter::emitString(const std::string& s) {
     for (char c : s) put8((uint8_t)c);
     put8(0);
@@ -758,17 +772,7 @@ static void putLE64(std::ofstream& f, uint64_t v) {
 }
 
 static std::string dllForCrtFunc(const std::string& name) {
-    static const char* crtFuncs[] = {
-        "printf","puts","malloc","free","exit","memset","strlen","strcmp",
-        "memcpy","sprintf","snprintf","fopen","fread","fwrite","fclose",
-        "putchar","getchar","fseek","ftell","remove","rename",
-        "getenv","setenv","unsetenv","abort","atoi","itoa","printf_s",
-        "strcpy","strncpy","strcat","strncat","strchr","strrchr",
-        "strstr","strtok","tolower","toupper","isalpha","isdigit","isspace",
-        "abs","labs","div","ldiv","atof","atol","strtod","strtol",
-        "qsort","bsearch","time","localtime","mktime","gmtime",
-    };
-    for (auto s : crtFuncs) if (name == s) return "msvcrt.dll";
+    (void)name;
     return "";
 }
 
@@ -813,6 +817,16 @@ static std::string dllForWinFunc(const std::string& name) {
         {"ntohs","ws2_32.dll"},{"ntohl","ws2_32.dll"},
         {"setsockopt","ws2_32.dll"},{"getsockopt","ws2_32.dll"},
         {"select","ws2_32.dll"},{"ioctlsocket","ws2_32.dll"},
+        {"CreateThread","kernel32.dll"},{"InitializeCriticalSection","kernel32.dll"},
+        {"EnterCriticalSection","kernel32.dll"},{"LeaveCriticalSection","kernel32.dll"},
+        {"DeleteCriticalSection","kernel32.dll"},{"CreateEventA","kernel32.dll"},
+        {"SetEvent","kernel32.dll"},{"ResetEvent","kernel32.dll"},
+        {"WaitForSingleObject","kernel32.dll"},{"WaitForMultipleObjects","kernel32.dll"},
+        {"CloseHandle","kernel32.dll"},{"GetCurrentThreadId","kernel32.dll"},
+        {"TlsAlloc","kernel32.dll"},{"TlsGetValue","kernel32.dll"},
+        {"TlsSetValue","kernel32.dll"},{"TlsFree","kernel32.dll"},
+        {"Sleep","kernel32.dll"},
+        {"ExitThread","kernel32.dll"},
     };
     for (auto& p : map) if (name == p.first) { std::cerr << "[DEBUG] dllForWinFunc(" << name << ") -> " << p.second << "\n"; return p.second; }
     std::cerr << "[DEBUG] dllForWinFunc(" << name << ") NOT FOUND\n";
@@ -1100,7 +1114,7 @@ bool writePE(const std::string& outPath,
         putLE16(f, 0);
         uint32_t flags = 0x40000040;
         if (s.name == ".text") flags = 0x60000060;
-        else if (s.name == ".data") flags = 0xC0000040;
+        else if (s.name == ".data" || s.name == ".rodata") flags = 0xC0000040;
         putLE(f, flags);
     }
     if (!idata.rawBytes.empty()) {
@@ -1147,6 +1161,84 @@ bool writePE(const std::string& outPath,
 
     f.close();
     return true;
+}
+
+// SSE/SSE2 浮点指令实现
+void McEmitter::emitMovssXmmMem(int xmmReg, int baseReg, int32_t disp) {
+    put8(0x0F); put8(0x10); put8(modrm(0, xmmReg, baseReg)); put32(disp);
+}
+void McEmitter::emitMovsdXmmMem(int xmmReg, int baseReg, int32_t disp) {
+    put8(0x0F); put8(0x10); put8(modrm(0, xmmReg, baseReg)); put32(disp);
+}
+void McEmitter::emitMovMemXmm32(int baseReg, int32_t disp, int xmmReg) {
+    put8(0x0F); put8(0x11); put8(modrm(0, xmmReg, baseReg)); put32(disp);
+}
+void McEmitter::emitMovMemXmm64(int baseReg, int32_t disp, int xmmReg) {
+    put8(0x0F); put8(0x11); put8(modrm(0, xmmReg, baseReg)); put32(disp);
+}
+void McEmitter::emitAddss(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x58); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitAddsd(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x58); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitSubss(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x5C); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitSubsd(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x5C); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitMulss(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x59); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitMulsd(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x59); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitDivss(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x5E); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitDivsd(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x5E); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitUcomiss(int xmmA, int xmmB) {
+    put8(0x0F); put8(0x2E); put8(modrm(3, xmmA, xmmB));
+}
+void McEmitter::emitUcomisd(int xmmA, int xmmB) {
+    put8(0x0F); put8(0x2E); put8(modrm(3, xmmA, xmmB));
+}
+void McEmitter::emitCvtsi2ss(int xmmDst, int intReg) {
+    put8(0x0F); put8(0x2A); put8(modrm(3, xmmDst, intReg));
+}
+void McEmitter::emitCvtsi2sd(int xmmDst, int intReg) {
+    put8(0x0F); put8(0x2A); put8(modrm(3, xmmDst, intReg));
+}
+void McEmitter::emitCvttss2si(int intReg, int xmmSrc) {
+    put8(0x0F); put8(0x2C); put8(modrm(3, intReg, xmmSrc));
+}
+void McEmitter::emitCvttsd2si(int intReg, int xmmSrc) {
+    put8(0x0F); put8(0x2C); put8(modrm(3, intReg, xmmSrc));
+}
+void McEmitter::emitMovssXmmReg(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x10); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitMovsdXmmReg(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x10); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitMovXmmXmm(int xmmDst, int xmmSrc) {
+    put8(0x0F); put8(0x10); put8(modrm(3, xmmDst, xmmSrc));
+}
+void McEmitter::emitMovImmToXmm(int xmmReg, uint64_t bits) {
+    emitSubRegImm64(4, 8);
+    emitMovRegImm64(0, bits);
+    emitMovMemReg64(4, 0, 0);
+    emitMovssXmmMem(xmmReg, 4, 0);
+    emitAddRegImm64(4, 8);
+}
+void McEmitter::emitMovqGprToXmm(int xmmDst, int gprSrc) {
+    put8(0x48); put8(0x66); put8(0x0F); put8(0x6E); put8(modrm(3, xmmDst, gprSrc));
+}
+void McEmitter::emitMovqXmmToGpr(int gprDst, int xmmSrc) {
+    put8(0x48); put8(0x66); put8(0x0F); put8(0x7E); put8(modrm(3, xmmSrc, gprDst));
 }
 
 } // namespace wlang

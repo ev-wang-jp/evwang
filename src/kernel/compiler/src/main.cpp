@@ -1,5 +1,14 @@
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
+#include "frontend/typecheck.h"
+#include "passes/fold.h"
+#include "passes/monomorph.h"
+#include "passes/deadcode.h"
+#include "passes/cse.h"
+#include "passes/deadstore.h"
+#include "passes/inline.h"
+#include "passes/licm.h"
+#include "passes/static_analysis.h"
 #include "backend/x86_64/codegen.h"
 #include "backend/c/codegen.h"
 #include "backend/arm64_linux/codegen.h"
@@ -177,6 +186,7 @@ int main(int argc, char** argv) {
     std::string input, output;
     std::string target = "";
     bool emitC = false, dumpToks = false, dumpAsm = false;
+    bool safeMode = false, threadMode = false, exceptMode = false;
 #ifdef _WIN32
     target = "x86_64-win";
 #else
@@ -194,6 +204,9 @@ int main(int argc, char** argv) {
         else if (args[i] == "-emit-c") { emitC = true; target = "c"; }
         else if (args[i] == "-dump-toks") dumpToks = true;
         else if (args[i] == "-dump-asm") dumpAsm = true;
+        else if (args[i] == "-safe") safeMode = true;
+        else if (args[i] == "-thread") threadMode = true;
+        else if (args[i] == "-except") exceptMode = true;
         else if (input.empty()) input = args[i];
         else { usage(); return 2; }
     }
@@ -254,6 +267,33 @@ int main(int argc, char** argv) {
         }
     }
 
+    {
+        TypeChecker tc;
+        std::string tcErr;
+        if (!tc.check(m, tcErr)) {
+            std::cerr << "type error: " << tcErr << "\n";
+            return 1;
+        }
+    }
+
+    monomorphize(m);
+    // 单态化产生了具体类型的克隆函数，重新类型检查一遍（泛型体仍被跳过）
+    {
+        TypeChecker tc2;
+        std::string tc2Err;
+        if (!tc2.check(m, tc2Err)) {
+            std::cerr << "type error (after monomorph): " << tc2Err << "\n";
+            return 1;
+        }
+    }
+    foldConstants(m);
+    inlineFunctions(m);
+    eliminateCommonSubexpressions(m);
+    loopInvariantCodeMotion(m);
+    eliminateDeadCode(m);
+    eliminateDeadStores(m);
+    staticAnalysis(m);
+
     if (target == "c") {
         std::string err;
         std::string cText = genC(m, err);
@@ -298,6 +338,9 @@ int main(int argc, char** argv) {
 #else
     cg.setWin64(false);
 #endif
+    cg.safeMode_ = safeMode;
+    cg.threadMode_ = threadMode;
+    cg.exceptMode_ = exceptMode;
     McEmitter emitter;
     if (dumpAsm) emitter.setAsmDebug(true);
     std::string nerr;

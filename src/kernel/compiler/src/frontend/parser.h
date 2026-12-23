@@ -21,6 +21,7 @@ private:
     std::string err_;
     int loopDepth_ = 0;
     std::set<std::string> objTypes_;   // 已声明的 obj 类型名（可作为类型使用）
+    std::set<std::string> genericParams_; // 当前函数的泛型形参名（仅函数体解析期有效）
 
     const Token& peek(int off = 0) const;
     const Token& cur() const { return toks_[pos_]; }
@@ -49,6 +50,7 @@ private:
     StmtPtr parseChanSend();
     StmtPtr parseGoStmt();
     StmtPtr parseGcStmt();
+    StmtPtr parseSelect();
 
     // 表达式（优先级爬升）
     ExprPtr parseExpr();

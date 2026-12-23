@@ -21,6 +21,15 @@ add_executable(wlang
     frontend/ast.cpp
     frontend/lexer.cpp
     frontend/parser.cpp
+    frontend/typecheck.cpp
+    passes/fold.cpp
+    passes/monomorph.cpp
+    passes/deadcode.cpp
+    passes/cse.cpp
+    passes/deadstore.cpp
+    passes/inline.cpp
+    passes/licm.cpp
+    passes/static_analysis.cpp
     backend/x86_64/codegen.cpp
     backend/x86_64/machine_code.cpp
     backend/arm64_linux/codegen.cpp

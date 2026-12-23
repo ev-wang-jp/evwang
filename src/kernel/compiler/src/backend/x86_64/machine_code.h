@@ -133,6 +133,7 @@ public:
     void emitMovzxEaxMem(int baseReg, int32_t disp = 0);
 
     void emitJmp(const std::string& label);
+    void emitJmpIndirect(const std::string& externName);
     void emitJz(const std::string& label);
     void emitJnz(const std::string& label);
     void emitJe(const std::string& label);
@@ -148,6 +149,33 @@ public:
 
     void emitCall(const std::string& label);
     void emitCallIndirect(const std::string& externName);
+    void emitCallReg(int reg);
+
+    // Floating point (SSE/SSE2)
+    void emitMovssXmmMem(int xmmReg, int baseReg, int32_t disp = 0);
+    void emitMovsdXmmMem(int xmmReg, int baseReg, int32_t disp = 0);
+    void emitMovMemXmm32(int baseReg, int32_t disp, int xmmReg);
+    void emitMovMemXmm64(int baseReg, int32_t disp, int xmmReg);
+    void emitAddss(int xmmDst, int xmmSrc);
+    void emitAddsd(int xmmDst, int xmmSrc);
+    void emitSubss(int xmmDst, int xmmSrc);
+    void emitSubsd(int xmmDst, int xmmSrc);
+    void emitMulss(int xmmDst, int xmmSrc);
+    void emitMulsd(int xmmDst, int xmmSrc);
+    void emitDivss(int xmmDst, int xmmSrc);
+    void emitDivsd(int xmmDst, int xmmSrc);
+    void emitUcomiss(int xmmA, int xmmB);
+    void emitUcomisd(int xmmA, int xmmB);
+    void emitCvtsi2ss(int xmmDst, int intReg);
+    void emitCvtsi2sd(int xmmDst, int intReg);
+    void emitCvttss2si(int intReg, int xmmSrc);
+    void emitCvttsd2si(int intReg, int xmmSrc);
+    void emitMovssXmmReg(int xmmDst, int xmmSrc);
+    void emitMovsdXmmReg(int xmmDst, int xmmSrc);
+    void emitMovXmmXmm(int xmmDst, int xmmSrc);
+    void emitMovImmToXmm(int xmmReg, uint64_t bits);
+    void emitMovqGprToXmm(int xmmDst, int gprSrc);
+    void emitMovqXmmToGpr(int gprDst, int xmmSrc);
 
     void emitComment(const std::string& s);
     const std::string& asmListing() const { return asmListing_; }

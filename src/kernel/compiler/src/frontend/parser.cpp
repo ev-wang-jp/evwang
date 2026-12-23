@@ -35,14 +35,14 @@ void Parser::fail(const std::string& msg, const Token& t) {
 
 bool Parser::isTypeToken(const Token& t) const {
     Type dummy;
-    return t.kind == Tok::Ident && (parseTypeName(t.text, dummy) || objTypes_.count(t.text));
+    return t.kind == Tok::Ident && (parseTypeName(t.text, dummy) || objTypes_.count(t.text) || genericParams_.count(t.text));
 }
 
 Type Parser::parseType() {
     if (!atIdent()) { fail("expected a type", cur()); return Type{}; }
     Type t;
     if (parseTypeName(cur().text, t)) { pos_++; return t; }
-    if (objTypes_.count(cur().text)) {
+    if (objTypes_.count(cur().text) || genericParams_.count(cur().text)) {
         t.kind = TypeKind::Obj;
         t.objName = cur().text;
         pos_++;
@@ -182,6 +182,22 @@ FnDecl Parser::parseFn(bool isExport, bool isExtern) {
         pos_++;
     }
 
+    // 泛型形参：fn foo<T>(...)  （仅当名字后紧跟 < 时识别）
+    std::set<std::string> savedGeneric;
+    savedGeneric.swap(genericParams_);  // 进入函数前保存旧作用域并清空
+
+    if (at(Tok::Lt)) {
+        pos_++;
+        while (true) {
+            if (!atIdent()) { fail("expected generic type parameter", cur()); break; }
+            fn.typeParams.push_back(cur().text);
+            genericParams_.insert(cur().text);
+            pos_++;
+            if (!tryConsume(Tok::Comma)) break;
+        }
+        consume(Tok::Gt, ">");
+    }
+
     consume(Tok::LParen, "(");
     if (!at(Tok::RParen)) {
         while (true) {
@@ -192,10 +208,7 @@ FnDecl Parser::parseFn(bool isExport, bool isExtern) {
             }
             Param p;
             {
-                bool looksLikeType = false;
-                Type tt;
-                if (parseTypeName(cur().text, tt)) looksLikeType = true;
-                else if (objTypes_.count(cur().text)) looksLikeType = true;
+                bool looksLikeType = isTypeToken(cur());
 
                 if (looksLikeType && peek(1).kind == Tok::Ident) {
                     p.type = parseType();
@@ -237,13 +250,16 @@ FnDecl Parser::parseFn(bool isExport, bool isExtern) {
 
     if (fn.isExtern) {
         consume(Tok::Semicolon, ";");
+        genericParams_.swap(savedGeneric);
         return fn;
     }
     if (at(Tok::Semicolon)) {
         pos_++;
+        genericParams_.swap(savedGeneric);
         return fn;
     }
     fn.body = parseBlock();
+    genericParams_.swap(savedGeneric);
     return fn;
 }
 
@@ -273,6 +289,7 @@ StmtPtr Parser::parseStatement() {
         case Tok::KTry:   return parseTry();
         case Tok::KUnsafe: return parseUnsafe();
         case Tok::KGo:    return parseGoStmt();
+        case Tok::KSelect: return parseSelect();
         case Tok::KBreak: {
             auto s = std::make_unique<Stmt>();
             s->kind = StmtKind::BreakStmt; s->line = cur().line;
@@ -665,7 +682,13 @@ ExprPtr Parser::parsePrimary() {
         e->kind = ExprKind::IntLit;
         e->line = t.line;
         e->ival = t.ival;
-        e->type.kind = TypeKind::W32; // 默认 w32
+        if (t.isFloat) {
+            e->isFloatLit = true;
+            e->dval = t.dval;
+            e->type.kind = TypeKind::F64;
+        } else {
+            e->type.kind = TypeKind::W32;
+        }
         pos_++;
         return e;
     }
@@ -820,6 +843,45 @@ StmtPtr Parser::parseGoStmt() {
     }
     consume(Tok::RParen, ")");
     consume(Tok::Semicolon, ";");
+    return s;
+}
+
+StmtPtr Parser::parseSelect() {
+    consume(Tok::KSelect, "select");
+    auto s = std::make_unique<Stmt>();
+    s->kind = StmtKind::SelectStmt;
+    s->line = cur().line;
+    consume(Tok::LBrace, "{");
+    while (!at(Tok::RBrace)) {
+        if (at(Tok::KDefault)) {
+            pos_++;
+            consume(Tok::Colon, ":");
+            s->selectDefault = parseBlock();
+            continue;
+        }
+        consume(Tok::KCase, "case");
+        if (at(Tok::LArrowChan)) {
+            pos_++;
+            s->selectRecvChans.push_back(parseExpr());
+            s->selectSendChans.push_back(nullptr);
+            s->selectSendValues.push_back(nullptr);
+        } else {
+            auto chanExpr = parseExpr();
+            if (at(Tok::LArrowChan)) {
+                pos_++;
+                s->selectRecvChans.push_back(nullptr);
+                s->selectSendChans.push_back(std::move(chanExpr));
+                s->selectSendValues.push_back(parseExpr());
+            } else {
+                s->selectRecvChans.push_back(std::move(chanExpr));
+                s->selectSendChans.push_back(nullptr);
+                s->selectSendValues.push_back(nullptr);
+            }
+        }
+        consume(Tok::Colon, ":");
+        s->selectBodies.push_back(parseBlock());
+    }
+    consume(Tok::RBrace, "}");
     return s;
 }
 

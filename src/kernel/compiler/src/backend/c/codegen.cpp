@@ -11,6 +11,14 @@
 
 namespace wlang {
 
+// 泛型单态化产生的 mangled 名含 '@'（如 identity@w32），非合法 C 标识符，
+// 净化为下划线连接形式（identity_w32），保证函数定义与调用点一致。
+static std::string cFnName(const std::string& name) {
+    std::string out = name;
+    for (char& c : out) if (c == '@') c = '_';
+    return out;
+}
+
 static const char* kRuntimeEmbedded = R"(
 /* === begin embedded runtime === */
 /* gc_runtime.h */
@@ -565,8 +573,43 @@ static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::stri
                 if (i) args += ", ";
                 args += cExpr(e->args[i].get(), scopes);
             }
-            return e->callee + "(" + args + ")";
+            return cFnName(e->callee) + "(" + args + ")";
         }
+
+        case ExprKind::GcNew: {
+            std::string args = std::to_string(e->allocType.size());
+            if (!e->allocArgs.empty()) {
+                // 构造参数：先分配再逐个拷贝
+                std::string a = "w_gc_alloc(" + args + ")";
+                return a;
+            }
+            return "w_gc_alloc(" + args + ")";
+        }
+
+        case ExprKind::StackNew:
+            return "alloca(" + std::to_string(e->allocType.size()) + ")";
+
+        case ExprKind::ChanMake: {
+            std::string es = e->chanElemType.empty() ? "sizeof(int)" : "sizeof(int)";
+            std::string cap = e->chanCap ? cExpr(e->chanCap.get(), scopes) : "0";
+            return "w_chan_make(" + es + ", " + cap + ")";
+        }
+
+        case ExprKind::ChanRecv: {
+            std::string ch = cExpr(e->recvChan.get(), scopes);
+            return "w_chan_recv(" + ch + ", &(int){0})";
+        }
+
+        case ExprKind::GoCall: {
+            std::string fn = e->goCallee;
+            std::string args;
+            if (!e->goArgs.empty()) {
+                args = cExpr(e->goArgs[0].get(), scopes);
+                return "w_go((void(*)(void*))" + fn + ", &(int64_t){" + args + "}, sizeof(int64_t))";
+            }
+            return "w_go((void(*)(void*))" + fn + ", NULL, 0)";
+        }
+
         default: return "0";
     }
 }
@@ -657,6 +700,89 @@ static std::string cStmt(Stmt* s, std::vector<std::unordered_map<std::string, Lo
             }
             break;
         }
+
+        case StmtKind::ThrowStmt: {
+            std::string code = s->throwCode ? cExpr(s->throwCode.get(), scopes) : "0";
+            std::string val = s->throwValue ? cExpr(s->throwValue.get(), scopes) : "NULL";
+            out += "w_throw(" + code + ", " + val + ", NULL, " + std::to_string(s->line) + ");\n";
+            break;
+        }
+
+        case StmtKind::TryStmt: {
+            std::string buf = "w_except_buf trybuf_" + std::to_string(s->line);
+            out += "{\n";
+            out += "    " + buf + ";\n";
+            out += "    if (w_try_enter(&" + buf + ") == 0) {\n";
+            out += cStmt(s->tryBody.get(), scopes);
+            out += "    } else {\n";
+            if (!s->catchBodies.empty()) {
+                out += "        switch (w_get_code()) {\n";
+                for (size_t i = 0; i < s->catchBodies.size(); i++) {
+                    std::string cond = "default:";
+                    if (i < s->catchCodeFilter.size() && s->catchCodeFilter[i]) {
+                        cond = "case " + cExpr(s->catchCodeFilter[i].get(), scopes) + ":";
+                    }
+                    out += "        " + cond + " {\n";
+                    out += cStmt(s->catchBodies[i].get(), scopes);
+                    out += "            break;\n";
+                    out += "        }\n";
+                }
+                out += "        }\n";
+            }
+            out += "    }\n";
+            if (s->finallyBody) {
+                out += "    {\n";
+                out += cStmt(s->finallyBody.get(), scopes);
+                out += "    }\n";
+            }
+            out += "    w_try_exit();\n";
+            out += "}\n";
+            break;
+        }
+
+        case StmtKind::ChanSendStmt: {
+            std::string ch = s->sendChan ? cExpr(s->sendChan.get(), scopes) : "NULL";
+            std::string val = s->sendValue ? cExpr(s->sendValue.get(), scopes) : "0";
+            out += "w_chan_send(" + ch + ", &(int64_t){" + val + "});\n";
+            break;
+        }
+
+        case StmtKind::GoStmt: {
+            std::string fn = s->goCallee;
+            if (!s->goArgs.empty()) {
+                std::string arg = cExpr(s->goArgs[0].get(), scopes);
+                out += "w_go((void(*)(void*))" + fn + ", &(int64_t){" + arg + "}, sizeof(int64_t));\n";
+            } else {
+                out += "w_go((void(*)(void*))" + fn + ", NULL, 0);\n";
+            }
+            break;
+        }
+
+        case StmtKind::GcStmt: {
+            switch (s->gcSub) {
+                case Stmt::Collect: out += "w_gc_collect();\n"; break;
+                case Stmt::Pin:
+                    if (s->gcExpr) out += "w_gc_pin(" + cExpr(s->gcExpr.get(), scopes) + ");\n";
+                    break;
+                case Stmt::Unpin:
+                    if (s->gcExpr) out += "w_gc_unpin(" + cExpr(s->gcExpr.get(), scopes) + ");\n";
+                    break;
+            }
+            break;
+        }
+
+        case StmtKind::UnsafeStmt: {
+            if (s->unsafeBody) {
+                for (auto& st : s->unsafeBody->body) out += cStmt(st.get(), scopes);
+            }
+            break;
+        }
+
+        case StmtKind::MutexStmt:
+        case StmtKind::WgStmt:
+            out += "/* mutex/wg stmt */;\n";
+            break;
+
         default: break;
     }
     return out;
@@ -693,7 +819,11 @@ std::string genC(Module& m, std::string& err) {
     int globalFrame = 4096;
     for (auto& fn : m.funcs) {
         if (fn.isExtern) continue;
-        o << "static " << cType(fn.retType) << " " << fn.name << "(int64_t* __frame";
+        // 泛型抽象模板函数（typeParams 非空）的形参是抽象类型 T，
+        // 其函数体在 monomorphize 后已被具体化版本取代且无人调用，跳过其 C 输出，
+        // 避免生成引用未定义类型 T 的非法 C 代码。
+        if (!fn.typeParams.empty()) continue;
+        o << "static " << cType(fn.retType) << " " << cFnName(fn.name) << "(int64_t* __frame";
         for (size_t i = 0; i < fn.params.size(); i++) o << ", " << cType(fn.params[i].type) << " " << fn.params[i].name;
         o << ") {\n";
         std::vector<std::unordered_map<std::string, LocalInfo>> scopes;

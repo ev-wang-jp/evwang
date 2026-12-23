@@ -9,6 +9,7 @@ namespace wlang {
 enum class TypeKind {
     U8, U16, U32, U64,
     W8, W16, W32, W64,
+    F32, F64,
     Str,
     Ptr,
     Obj,
@@ -38,6 +39,7 @@ enum class Tok {
     KThrow, KTry, KCatch, KFinally,
     // 新增：并发
     KGo, KChan, KSelect, KMutex, KWg, KAtomic, KYield, KSleep,
+    KCase, KDefault,
     // 新增：GC
     KGc, KStack, KNew, KCollect, KPin, KUnpin,
     // 新增：unsafe
@@ -60,6 +62,8 @@ struct Token {
     Tok kind = Tok::Unk;
     std::string text;
     unsigned long long ival = 0;
+    double dval = 0.0;
+    bool isFloat = false;
     int line = 0;
     int col = 0;
 };
@@ -92,7 +96,9 @@ struct Expr {
     Type type;
     int line = 0;
 
-    unsigned long long ival = 0;
+    unsigned long long  ival = 0;
+    double dval = 0.0;
+    bool isFloatLit = false;
     std::string str;
     std::string name;
     Tok op = Tok::Unk;
@@ -138,6 +144,7 @@ enum class StmtKind {
     GcStmt,        // gc collect; / gc pin x; / gc unpin x;
     MutexStmt,     // m.lock(); / m.unlock(); —— 也可走 MethodCall
     WgStmt,        // wg.add(delta); / wg.done(); / wg.wait(); —— 也可走 MethodCall
+    SelectStmt,    // select { case ch<-v: ... case <-ch: ... default: ... }
 };
 
 struct Stmt {
@@ -187,6 +194,13 @@ struct Stmt {
     ExprPtr gcExpr;   // pin/unpin 目标变量
 
     // MutexStmt / WgStmt —— 统一用 MethodCall 或走这里的专用字段
+
+    // SelectStmt
+    std::vector<ExprPtr> selectSendChans;    // 每个 case 的发送通道（recv case 为空）
+    std::vector<ExprPtr> selectSendValues;    // 每个 case 的发送值（recv case 为空）
+    std::vector<ExprPtr> selectRecvChans;     // 每个 case 的接收通道（send case 为空）
+    std::vector<StmtPtr> selectBodies;        // 每个 case 的体
+    StmtPtr selectDefault;                    // default 块（可为空）
 };
 
 struct Param {
@@ -203,6 +217,7 @@ struct FnDecl {
     Type retType;
     bool retDeclared = false;
     std::vector<Param> params;
+    std::vector<std::string> typeParams;  // 泛型形参（如 T, U）；为空表示非泛型
     StmtPtr body;
     int line = 0;
 };
@@ -247,6 +262,7 @@ struct LocalInfo {
     bool isArray = false;
     int elemCount = 0;
     Type type;
+    int reg = -1;  // 持久寄存器分配（-1 = 未分配，用栈）
 };
 
 } // namespace wlang

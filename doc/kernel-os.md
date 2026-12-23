@@ -33,7 +33,7 @@ src/kernel/
 └── compiler/                    W 语言编译器（独立项目，见 kernel-assemble.md）
     ├── runtime/                 C runtime (coro/gc/except)
     ├── src/                     C++ 编译器前端 + 后端
-    ├── src_w/                   W 自举 parser
+ │   ├── src_w/                   W 自举编译器（前端+原生后端+flat/WOSA 写出器，单文件合并实现）
     ├── stdlib/                  W 通用标准库（跨平台）
     └── test_wlang/              W 语言测试文件
 ```
@@ -78,7 +78,7 @@ src/kernel/
 | ACPI + MADT | `hal_acpi_madt_get` | RSD PTR 0xE0000-0xFFFFF 扫描 |
 | LAPIC | `hal_lapic_init_cpu` | MSR 0x1B, LAPIC Timer |
 | IOAPIC | `hal_ioapic_redirect` | IOAPIC 重定向表 0-23 |
-| SMP 多核 | `hal_smp_start_aps` | SIPI + INIT IPI |
+| SMP 从核启动 | （未实现） | SIPI + INIT IPI trampoline 待补；当前仅 BSP 单核心运行 |
 
 **Kernel 内核原语层**（纯原语工具，不含管理逻辑）：
 
@@ -139,7 +139,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 → appexec_init()         ← Executive(proc.w): WOSA 应用加载器初始化
 → e1000_init()           ← HAL
 → enable_irq()           ← HAL: 开 PIC 中断
-→ smp_start_aps()        ← HAL: SIPI 启动从核
+→ （smp_start_aps() 未实现：SIPI 从核唤醒的汇编 trampoline 待补，kmain 暂不调用，当前仅 BSP 单核心运行）
 → boot_fs_init()         ← 开机初始化文件系统（挂载 ext2 根）
 → app_launch("init", PROC_SERVICE)  ← PID 1：系统第一个用户态进程，拉起 wnet/wcfg/wlog/shell
 → task_create(CMD_DEMO)  ← Executive(proc.w) 演示进程（串口打印计数器）
@@ -159,7 +159,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 - `syscall_init` 做两件事：① `isr3(wos_sys_isr, 0x80)` 注册 DPL=3 的系统调用门；
   ② `load_tss()` 设置 RSP0 = 内核中断栈顶，确保 ring3→ring0 时 CPU 自动切栈。
 - `cow_init` 在 fork 之前：建立 `page_ref[16384]` 物理页引用计数表。
-- `smp_start_aps` 在所有驱动之后：BSP 已就绪，AP 通过 SIPI+INIT 序列唤醒。
+- `smp_start_aps` 尚未实现：ACPI/MADT 扫描、BSP LAPIC、IOAPIC 重定向等基础设施已就绪并在 kmain 中调用，但 SIPI+INIT 唤醒从核的汇编 trampoline 未编写，当前系统仅 BSP 单核心运行。
 - 内核只启动 `init`（PID 1，`PROC_SERVICE`），其余进程（wnet/wcfg/wlog/shell）
   统一由 init 经 `SYS_SPAWN` 拉起并回收僵尸；服务映像经 `gen_wosar.ps1` 内嵌于 wosar.w。
 - `gui_init`/`gui_pump` 由 `GUI_ENABLED` 门控：服务器版（`-NoGUI`）编译为 no-op，
@@ -179,7 +179,8 @@ serial_init()            ← HAL 先开串口（调试通道）
 | HAL IDE PIO + LBA48 | ✅ | 0x1F0/0x3F6 端口，块设备层优先使用 |
 | HAL AHCI SATA | ✅ | PCI class 0x0106 + HBA DMA + PRDT |
 | HAL e1000/e1000e | ✅ | PCI 0x8086:0x100E, MMIO BAR0, 轮询收发 |
-| HAL ACPI + LAPIC + IOAPIC + SMP | ✅ | RSD PTR 扫描 + MADT 解析 + LAPIC Timer + SIPI |
+| HAL ACPI + LAPIC + IOAPIC | ✅ | RSD PTR 扫描 + MADT 解析 + BSP LAPIC Timer + IOAPIC 重定向 |
+| SMP 从核启动 | ❌ | SIPI+INIT 唤醒从核的汇编 trampoline 未实现，当前仅 BSP 单核心运行 |
 | 内核原语 pool (wpool/wlist) | ✅ | 整型下标分配器 + Linux 风格环形链表 |
 | 内核原语 support | ✅ | kputs/kput_hex/kput_dec 全局输出 + 引导栈/任务栈 |
 | 内核原语调度器 sched | ✅ | 64 任务池 + 时间片轮转 + 就绪队列 + 上下文切换（协作式抢占） |
@@ -202,7 +203,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 | Executive 通用表引擎 | ✅ | 16 表 × 64 行 × 256B CSV，db_create/insert/select/delete |
 | Executive nginx 内核服务 | ✅ | TCP 80 HTTP 静态服务（网络管理引申接口） |
 | 真实磁盘 (IDE + AHCI) | ✅ | RAM 盘仅作兜底回退 |
-| 多核 SMP | ✅ | SIPI 启动从核 + LAPIC Timer |
+| 多核 SMP | ❌ | 从核未唤醒（trampoline 待补）；LAPIC Timer 已就绪，当前仅 BSP 单核心运行 |
 | Executive 窗口管理器 gui | ✅ | 单根窗口树（Z 序）+ 全量重合成 + 鼠标命中测试 + 异步事件队列；`SYS_GUI_*` 48..57 |
 | 信号机制 signal | ✅ | `SYS_SIGNAL/SYS_SIGRETURN`（46/47）：`kill/signal/sigreturn`，分发末尾统一 `iretq_ret` + `sig_try_deliver` |
 | 用户态系统调用门 w.w | ✅ | `SYS_*` 0..57 定义 + 薄封装（屏蔽 int 0x80 细节） |
@@ -530,7 +531,7 @@ serial0.fileName = "E:\project\os\serial-out.txt"
 | 用户态服务进程 | `src/kernel/os/user/{init,shell,wnet,wcfg,wlog}.w` |
 | wlang 编译器源码 | `src/kernel/compiler/` |
 | W 语言标准库 | `src/kernel/compiler/stdlib/` |
-| 编译器自举 parser | `src/kernel/compiler/src_w/frontend/parser.w` |
+| 编译器自举编译器（前端+后端+写出器） | `src/kernel/compiler/src_w/frontend/parser.w` |
 
 ---
 
@@ -548,4 +549,4 @@ serial0.fileName = "E:\project\os\serial-out.txt"
 | PS/2 鼠标 | HAL mouse | 0x60/0x64 + IRQ12，标准 3 字节数据包 |
 | 网卡 | HAL pcie1000 | PCI 0x8086:e1000/e1000e |
 | 定时器 PIT | HAL bootx64 | 100Hz IRQ0 |
-| APIC / SMP | HAL smp | ACPI MADT + LAPIC + IOAPIC |
+| APIC（仅 BSP） | HAL smp | ACPI MADT + LAPIC + IOAPIC；从核 AP 未启动（trampoline 待补） |

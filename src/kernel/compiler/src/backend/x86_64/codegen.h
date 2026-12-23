@@ -21,6 +21,10 @@ public:
     bool setWin64(bool v) { win64_ = v; return true; }
     bool getWin64() const { return win64_; }
 
+    bool safeMode_ = false;
+    bool threadMode_ = false;
+    bool exceptMode_ = false;
+
 private:
     bool win64_ = true;
     std::string err_;
@@ -45,6 +49,17 @@ private:
     };
     std::unordered_map<std::string, GlobalInfo> globals_;
 
+    struct FieldInfo {
+        std::string name;
+        int offset;
+        Type type;
+    };
+    struct ObjInfo {
+        std::vector<FieldInfo> fields;
+        int totalSize;
+    };
+    std::unordered_map<std::string, ObjInfo> objs_;
+
     McEmitter* em = nullptr;
     int callDepth_ = 0;
     static const int CALL_BUF_SIZE = 256;
@@ -52,6 +67,11 @@ private:
 
     static const int RAX = 0, RCX = 1, RDX = 2, RBX = 3, RSP = 4, RBP = 5, RSI = 6, RDI = 7;
     static const int R8 = 8, R9 = 9, R10 = 10, R11 = 11, R12 = 12, R13 = 13, R14 = 14, R15 = 15;
+
+    // 持久寄存器分配池（跨调用保存的寄存器）
+    std::vector<int> calleeSavedRegs_ = {R12, R13, R14, R15};
+    std::vector<int> usedCalleeSaved_;  // 本函数已使用的持久寄存器
+    int nextRegIdx_ = 0;  // 下一个可用的持久寄存器索引
 
     std::string freshLabel(const std::string& prefix);
     void openScope(); void closeScope();

@@ -13,6 +13,8 @@ bool parseTypeName(const std::string& text, Type& out) {
     if (text == "w16") { out.kind = TypeKind::W16; return true; }
     if (text == "w32") { out.kind = TypeKind::W32; return true; }
     if (text == "w64") { out.kind = TypeKind::W64; return true; }
+    if (text == "f32") { out.kind = TypeKind::F32; return true; }
+    if (text == "f64") { out.kind = TypeKind::F64; return true; }
     if (text == "wstring") { out.kind = TypeKind::Str; return true; }
     if (text == "wptr") { out.kind = TypeKind::Ptr; return true; }
     if (text == "wvoid") { out.kind = TypeKind::Void; return true; }
@@ -61,17 +63,31 @@ Token Lexer::lexNumber() {
     if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) { base = 16; }
     else if (peek() == '0' && (peek(1) == 'b' || peek(1) == 'B')) { base = 2; }
     if (base != 10) { advance(); advance(); start = pos_; }
+    bool hasDot = false;
     while (!eof()) {
         char c = peek();
         bool digit = (c >= '0' && c <= '9');
         if (base == 16) digit = digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
         if (base == 2) digit = (c == '0' || c == '1');
+        if (base == 10 && c == '.' && !hasDot) {
+            hasDot = true;
+            advance();
+            continue;
+        }
         if (!digit) break;
         advance();
     }
     t.text = src_.substr(start, pos_ - start);
-    errno = 0;
-    t.ival = strtoull(t.text.c_str(), nullptr, base);
+    if (hasDot) {
+        t.isFloat = true;
+        t.dval = strtod(t.text.c_str(), nullptr);
+        union { double d; unsigned long long u; } u;
+        u.d = t.dval;
+        t.ival = u.u;
+    } else {
+        errno = 0;
+        t.ival = strtoull(t.text.c_str(), nullptr, base);
+    }
     return t;
 }
 
@@ -108,6 +124,8 @@ Token Lexer::lexIdent() {
     else if (t.text == "go")     t.kind = Tok::KGo;
     else if (t.text == "chan")   t.kind = Tok::KChan;
     else if (t.text == "select") t.kind = Tok::KSelect;
+    else if (t.text == "case") t.kind = Tok::KCase;
+    else if (t.text == "default") t.kind = Tok::KDefault;
     else if (t.text == "mutex")  t.kind = Tok::KMutex;
     else if (t.text == "wg")     t.kind = Tok::KWg;
     else if (t.text == "atomic") t.kind = Tok::KAtomic;

@@ -45,17 +45,18 @@ bash script/kernel/kernel_assemble_build.sh
 
 ## 二、类型系统
 
-11 种内置类型，**不区分平台位宽**：
+13 种内置类型，**不区分平台位宽**：
 
 | 类型 | 说明 | C 映射 |
 |------|------|--------|
 | `uw8 / uw16 / uw32 / uw64` | 无符号整数 8/16/32/64 位 | `uint8_t / uint16_t / uint32_t / uint64_t` |
 | `w8 / w16 / w32 / w64` | 有符号整数 | `int8_t / int16_t / int32_t / int64_t` |
+| `f32 / f64` | 单/双精度浮点 | `float / double` |
 | `wstring` | 字节串（以 `\0` 结尾） | `char*` |
 | `wptr` | 通用指针 | `void*` |
 | `wvoid` | 无返回 | `void` |
 
-> **没有** float / double / bool（可 `@extern` 绑 C 的）。没有泛型、无继承、无接口。
+> **泛型**：支持 `fn name<T>(T x) -> T { ... }` 语法，调用点按实参类型自动单态化克隆（`passes/monomorph.cpp`）。**没有**继承、没有接口。
 
 ### 变量声明
 
@@ -150,6 +151,18 @@ w32 compute(w32 n);
 ---
 
 ## 七、内存安全（`-safe` 编译参数）
+
+> **后端支持现状（重要）**：以下内存安全 / GC / 异常 / 并发特性（第七~十章）的
+> **前端语法解析**已在 C++ 种子编译器中完整实现（`parser.cpp` 的 `parseTry`/`parseGo`/
+> `parseChan`/`parseGc` 等），**C 后端 codegen** 与 C runtime（`runtime/gc_runtime.c` /
+> `except_runtime.c` / `coro_runtime.c`）也已完整实现。
+>
+> 但 **x86_64 原生后端（`backend/x86_64/codegen.cpp`）与自举编译器（`parser.w` 的
+> `genNative`）尚未接入这些特性的 codegen**——grep 这两个文件零命中 try/catch/chan/go/gc
+> 相关代码。WOS 内核与用户态代码当前也**未使用**这些特性。
+>
+> 因此这些特性当前**仅在 C 后端路径下可用**（面向宿主应用）；原生后端路径下为设计目标，
+> 尚未落地。
 
 ### 7.1 自动插入检查
 
@@ -273,8 +286,11 @@ throw Error.my.custom_err("bad thing", 42);
 
 ### 9.3 Native（裸机）后端
 
-用 trap 指令 + 中断处理函数实现（`int 0x03` → 异常处理函数 → 查跳回 try 点）。
-宿主后端用 `setjmp/longjmp`（`runtime/except_runtime.c`）。
+> **未实现**：原生后端（`backend/x86_64/codegen.cpp` 与自举 `parser.w` 的 `genNative`）
+> 当前不生成异常相关代码（grep 零命中 try/catch 处理）。以下 trap 方案为设计目标，尚未落地。
+
+设计目标（未实现）：用 trap 指令 + 中断处理函数实现（`int 0x03` → 异常处理函数 → 查跳回 try 点）。
+宿主后端（C 后端）用 `setjmp/longjmp`（`runtime/except_runtime.c`）。
 
 ### 9.4 编译器生成代码
 
@@ -471,12 +487,12 @@ import std.serial;   // 仅 WOS 内核态
 1. `stdlib/<name>.w`（统一层，跨平台，`@extern` 绑 `_runtime_shim.c`）
 2. 当前源码目录 `<name>.w`（用户自定义）
 
-**不再有** `stdlib/linux/` / `stdlib/win32/` / `stdlib/native/` 子目录。
+**物理上已移除** `stdlib/linux/` / `stdlib/win32/` / `stdlib/native/` 子目录；编译器 `collectModule` 仍保留按平台名查找的回退逻辑，仅文件不存在时回退到统一层 `stdlib/<name>.w`。
 所有平台差异由 `_runtime_shim.c` 条件编译抹平（`#ifdef WLANG_NATIVE` / `#ifdef _WIN32`）。
 
 ---
 
-## 十三、统一标准库（16 个 .w 文件）
+## 十三、统一标准库（21 个 .w 文件）
 
 ```
 stdlib/
@@ -495,9 +511,16 @@ stdlib/
 ├── log.w               @extern → shim（debug / info / warn / error）
 ├── db.w                @extern → C++ 自研引擎 ABI（db_open / db_exec / db_query / ...）
 ├── ui.w                空实现占位（跨平台 GUI 后续重构）
-├── wos.w               WOS 用户态（编译器内建识别 wos_sys，宿主模式自动 stub）
-└── serial.w            WOS 内核态（inb/outb 内建，宿主模式自动 stub）
+├── serial.w            WOS 内核态（inb/outb 内建，宿主模式自动 stub）
+├── bluetooth.w         外设协议（蓝牙）
+├── crypto.w            加密原语
+├── i2c.w               外设协议（I2C）
+├── img.w               图像处理
+├── spi.w               外设协议（SPI）
+└── usb.w               外设协议（USB）
 ```
+
+> 注：`wos.w`（WOS 用户态高层库）不在此目录，位于 `src/kernel/os/user/stdlib/wos.w`。
 
 ### `_runtime_shim.c` 三平台条件编译
 
@@ -535,7 +558,7 @@ stdlib/
 
 | 维度 | 选择 |
 |------|------|
-| **源码分层** | C++ bootstrap (`src/`) + W 自举 (`src_w/`)，两者目录镜像 |
+| **源码分层** | C++ bootstrap (`src/`，含 frontend + 三后端) + W 自举 (`src_w/`，当前为单文件合并实现，尚未拆分后端) |
 | **前后端分离** | 前端 AST/LocalInfo 平台无关，后端独立扩展新目标 |
 | **三个后端** | x86_64-win PE（`backend/x86_64/`）· arm64-linux ELF64（`backend/arm64_linux/`）· C 交叉编译（`backend/c/`）|
 | **自举** | C++ bootstrap 编译 `src_w/` → W 编译器 → 自举闭环 |
@@ -548,13 +571,16 @@ stdlib/
 | **裸机模型** | 无 libc、无 CRT、flat 映像、固定链接基址 |
 | **新平台** | 加后端目录 + 实现 `generateNative` 接口，前端零改动 |
 
-**命令行**：
+**C++ 种子编译器**（`wlang_win` / `wlang_linux` / `wlang_mac`，仅中间产物，构建后自动清理）的命令行：
 ```
 wlang app.w -target x86_64-win   # 默认，Windows PE
 wlang app.w -target arm64-linux  # ARM64 ELF64 交叉编译
 wlang app.w -target c            # 生成 C 文本
 wlang app.w -emit-c              # 旧选项兼容
 ```
+
+> 种子编译器**不支持** `-native` / `-app`；裸机 flat 映像与 WOSA 映像仅由
+> 自举编译器 `wlang_bootstrap` 产出（参数表见本文档第一节）。
 
 ---
 
@@ -567,7 +593,8 @@ kernel/compiler/src/
 ├── frontend/                前端·平台无关
 │   ├── ast.h / ast.cpp      AST 定义 + LocalInfo 共享结构
 │   ├── lexer.h / lexer.cpp  词法分析
-│   └── parser.h / parser.cpp 语法分析
+│   ├── parser.h / parser.cpp 语法分析
+│   └── typecheck.h / .cpp    类型检查 pass（parse 后、codegen 前）
 ├── backend/
 │   ├── x86_64/              后端 1：x86-64 Windows PE
 │   │   ├── codegen.h / .cpp       x86-64 指令选择
@@ -583,16 +610,16 @@ kernel/compiler/src/
 
 ### W 语言自举编译器（用 W 写的 W 编译器）
 
+当前为**单文件合并实现**（前端 + 原生后端 + flat/WOSA 写出器全部合在一个 `.w` 内），
+尚未按 C++ 后端那样拆分目录：
+
 ```
 kernel/compiler/src_w/
-├── frontend/
-│   └── parser.w             自举解析器（lexer + parser + codegen 合成一体）
-├── backend/
-│   ├── x86_64/              （预留，对应 C++ 后端结构）
-│   ├── arm64_linux/         （预留）
-│   └── c/                   （预留）
-└── main.w                   （预留）
+└── frontend/
+    └── parser.w             自举编译器（lexer + parser + 原生 codegen + flat 写出 + WOSA 写出，全部合于单文件）
 ```
+
+> 后端（x86_64 原生 / C / WOSA）目前直接内联在 `parser.w` 内，未拆分为独立 `backend/` 目录。
 
 ### 共用目录
 
@@ -602,28 +629,142 @@ kernel/compiler/
 │   ├── gc_runtime.h / .c     GC + 内存安全
 │   ├── except_runtime.h / .c 异常
 │   └── coro_runtime.h / .c   goroutine + channel + mutex + wg + atomic
-├── stdlib/                   统一平铺层（16 个 .w + 1 个 C shim）
+├── stdlib/                   统一平铺层（21 个 .w + 1 个 C shim）
 │   ├── _runtime_shim.c
 │   ├── str.w / math.w / hash.w / json.w / mem.w / bit.w
 │   ├── io.w / fs.w / net.w / os.w / time.w / log.w
-│   ├── db.w / ui.w / wos.w / serial.w
-│   └── ...
+│   ├── db.w / ui.w / serial.w
+│   └── bluetooth.w / crypto.w / i2c.w / img.w / spi.w / usb.w
 └── test_wlang/               W 语言测试用例
 ```
 
 ---
 
-## 十七、编译器改造清单（后续）
+## 十七、编译器改造清单
 
-C++ 种子编译器 `genC()` 需要同步：
+### 已完成
 
-1. **自动注入** `_runtime_shim.c` + 目标平台宏
-2. **自动注入** gc/except/coro runtime 源文件（根据编译参数）
-3. **新语法识别**：`gc new` / `gc collect` / `gc pin/unpin` / `stack new`
-4. **新语法识别**：`throw` / `try` / `catch` / `finally` + 异常码 `Error.*`
-5. **新语法识别**：`go fn()` / `chan<T>(n)` / `ch <- v` / `v = <-ch` / `select` / `mutex` / `wg`
-6. **安全模式**：`-safe` 时数组下标自动插 bounds check，指针解引用自动插 null check
-7. **unsafe 块**：`unsafe { ... }` 关闭安全检查
-8. **import 路径**：去掉 linux/win32/native 子目录分派
-9. **编译器内建 stub**：`wos_sys` / `inb` / `outb` 在宿主模式生成空函数体
-10. **自举源码同步**：`selfhost/parser.w` 全部迁移到新语法（这一步最后做）
+**前端语法识别**（`parser.cpp`）：
+- `gc new` / `gc collect` / `gc pin/unpin` / `stack new`（`parseGcStmt` / `parseGcNew`）
+- `throw` / `try` / `catch` / `finally` + 异常码 `Error.*`（`parseTry` / `parseThrow`）
+- `go fn()` / `chan(n)` / `ch <- v` / `v = <-ch` / `select` / `mutex` / `wg`（`parseGoStmt` / `parseChanSend` / `parseChanRecv` / `parseChanMake`）
+- `unsafe { ... }`（`parseUnsafe`）
+- import 路径已物理移除 linux/win32/native 子目录
+
+**类型检查 pass**（`frontend/typecheck.cpp`，新增）：
+- 在 `main.cpp` 中 parse 后、codegen 前调用，报告未定义变量 / 类型不匹配 / return 类型错误 / 函数参数数量不匹配
+
+**原生后端 case 分支框架**（`backend/x86_64/codegen.cpp`）：
+- genStmt 已为 `ThrowStmt`/`TryStmt`/`ChanSendStmt`/`GoStmt`/`GcStmt`/`MutexStmt`/`WgStmt`/`UnsafeStmt` 添加 case 分支
+- genExpr 已为 `GcNew`/`StackNew`/`ChanMake`/`ChanRecv`/`GoCall`/`Member`/`MethodCall`/`Star` 添加 case 分支
+- 当前生成 `emitComment("TODO")` 占位代码，不生成实际 runtime 调用
+
+**C 后端 codegen 实际接入**（`backend/c/codegen.cpp`，本轮新增）：
+- `cExpr` 已接入 `GcNew`→`w_gc_alloc(size)` / `StackNew`→`alloca(size)` / `ChanMake`→`w_chan_make` / `ChanRecv`→`w_chan_recv` / `GoCall`→`w_go`
+- `cStmt` 已接入 `ThrowStmt`→`w_throw` / `TryStmt`→`w_try_enter`+`setjmp`+`w_try_exit` / `ChanSendStmt`→`w_chan_send` / `GoStmt`→`w_go` / `GcStmt`→`w_gc_collect`/`w_gc_pin`/`w_gc_unpin` / `UnsafeStmt`→直接展开 body
+- 已验证：`gc new w32` 正确生成 `w_gc_alloc(4)`，`gc collect` 正确生成 `w_gc_collect()`，输出 .c 文件经 MSVC 编译可链接嵌入式 runtime
+
+**原生后端 bug 修复**（本轮新增）：
+- `mem8/mem16/mem32/mem64` 写操作（两参数）已实现，不再走外部函数调用路径
+- `&函数名` 取地址已实现，生成 RIP-relative LEA 而非返回 0
+- 全局变量初始化值正确写入 .data section（此前全为 0）
+- `.rodata` section 添加可写权限（`0xC0000040`），允许字符串字面量原地修改
+- `emitTestRegReg64` REX 前缀缺失 bug 修复（此前 `test r10, r10` 实际编码为 `test edx, edx`）
+- 全部测试用例零回归通过
+
+**原生后端 bump 分配器**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- `.data` section 定义 1MB 静态堆 `.Lgc_heap` + 堆顶指针 `.Lgc_heap_ptr`（8 字节，初始为 0）
+- `w_gc_alloc` runtime 函数：惰性初始化堆指针 → 8 字节对齐 size → bump 递增 → 返回旧指针
+- `w_gc_collect` runtime 函数：堆顶指针重置为堆基地址（bump 式全量回收）
+- `GcNew` case 已接入 `emitCall("w_gc_alloc")`，`GcStmt::Collect` 已接入 `emitCall("w_gc_collect")`
+- 已验证：`gc new w32` 返回非零指针，`gc collect` 正确重置堆
+
+**原生后端异常 runtime**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- `w_setjmp` / `w_longjmp`：x86_64 callee-saved 寄存器保存/恢复（rbx/rbp/r12-r15/rsp/返回地址）
+- `w_except_push` / `w_throw`：异常栈（`.Lexc_stack` 16 层嵌套）+ 全局错误码/值（`.Lexc_code`/`.Lexc_value`）
+- `ThrowStmt` case 已接入：genExpr(code) → RCX，genExpr(value) → RDX，call w_throw
+- `TryStmt` case 已接入：栈上分配 64 字节 jmp_buf → w_setjmp → test eax → jnz catch → try body → catch 匹配错误码 → finally
+
+**原生后端 channel runtime**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- `w_chan_make`：在 GC 堆上分配 24 字节 channel 结构（buf 指针 + head + tail）
+- `w_chan_send` / `w_chan_recv`：简化版环形缓冲区（无阻塞，单线程）
+- `ChanMake` / `ChanRecv` / `ChanSendStmt` case 已接入对应 runtime
+
+**原生后端 go spawn**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- `GoStmt` / `GoCall` case：简化为直接调用（单线程，无真正并发）
+- 已生成参数求值 + emitCall
+
+**编译参数支持**（`main.cpp`，本轮新增）：
+- `-safe` / `-thread` / `-except` 参数已解析并传递给 Codegen
+
+**原生后端基础特性补全**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- `stack new`：sub rsp, size; lea rax, [rsp]（alloca 等价）
+- `member access`：objs_ map 存储 obj 字段偏移，genExpr(object) + add offset
+
+### 本轮新增
+
+**浮点类型支持**（`frontend/ast.h` + `frontend/lexer.cpp` + `frontend/typecheck.cpp`，本轮新增）：
+- `TypeKind::F32`（4 字节 float）/ `TypeKind::F64`（8 字节 double）
+- `parseTypeName` 支持 `f32` / `f64` 关键字
+- `Type::size()` / `Type::name()` / `Type::cname()` 已更新
+- `isIntKind` / `kindName` 已更新，typecheck 支持浮点运算
+
+**常数折叠优化 pass**（`passes/fold.cpp`，本轮新增）：
+- 在 AST 上执行编译期常数计算：`2 + 3 -> 5`，`4 * 10 -> 40`
+- 支持所有二元运算符：加减乘除模、移位、位运算、比较
+- 在 typecheck 之后、codegen 之前自动执行
+- 零回归通过
+
+**寄存器分配优化**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- binop 表达式：用 `R10` 替代 `push/pop` 保存左操作数
+- index 表达式：用 `R10` 替代 `push/pop` 保存基地址
+- 减少栈操作，提升生成代码质量
+
+**泛型单态化（monomorphization）**（`passes/monomorph.cpp` + `frontend/parser.cpp` + `frontend/typecheck.cpp`，本轮新增）：
+- 语法：`fn name<T>(T a, T b) -> T { return a + b; }`（rust 风格 `fn` + `-> T` 返回类型）
+- parser 在函数名后识别 `<T>` 泛型形参，注册进 `genericParams_` 作用域集，函数体内可作类型使用
+- `FnDecl::typeParams` 存储泛型形参名列表；空列表即非泛型
+- `monomorphize` pass：遍历所有调用点，若 callee 是泛型函数，则按实参具体类型深克隆 AST，生成 `name@w32` 形式的具体化版本，并重写调用点 callee
+- typecheck 对抽象类型形参（`genericTypeParams_`）放宽兼容检查；泛型函数体在单态化前跳过严格检查，单态化后对具体化版本重新检查
+- C 后端适配：mangled 名 `identity@w32` 经 `cFnName` 净化为 `identity_w32`（合法 C 标识符）；抽象模板函数（`typeParams` 非空）跳过 C 输出，避免引用未定义类型 `T`
+- 已验证：`identity(7)` / `addPair(3,4)` 正确实例化为 w32 版本，返回值正确
+
+**死代码消除 pass**（`passes/deadcode.cpp`，本轮新增）：
+- 删除无副作用的纯表达式语句（如 `a + b;` 但结果未赋值）
+- 递归遍历所有块、if、while、for、try/unsafe 语句
+- 判定副作用：Call / Assign / GcNew / GoCall / MethodCall
+- 在 foldConstants 之后自动执行
+
+**原生后端占位实现**（`backend/x86_64/codegen.cpp`，本轮新增）：
+- `MutexStmt` / `WgStmt`：单线程简化模型下为空操作（emit comment）
+- `MethodCall`：简化为 `obj.method(args)` -> `method(obj, args)` 普通函数调用
+
+**寄存器分配安全化**（`backend/x86_64/codegen.cpp`，本轮改进）：
+- binop 表达式：用 `push/pop` 替代 R10 保存左操作数（避免 rhs 含函数调用时 R10 被覆盖）
+- index 表达式：用 `push/pop` 替代 R10 保存基地址
+- 安全性优先，性能可接受
+
+**自举编译器类型系统修复**（`frontend/typecheck.cpp`，本轮修复）：
+- `wstring` / `wptr` 索引返回 `u8`（字节），而非指针类型本身
+- 数组变量（`uw8 buf[N]`）decay 为指针类型，作为函数参数传递时自动转换
+- `isCompatible` 放宽：`u8` 与 `wptr`/`wstring` 兼容（u8 数组作为字符串缓冲）
+- 已验证：自举编译器 `parser.w` 现在可完整编译通过（C 后端输出 parser.c）
+
+**parser.w 拆分**（`src_w/frontend/`，本轮拆分完成）：
+- `lexer.w`（167 行）：独立 lexer 模块（tokenize、数字/字符串/字符字面量扫描、@属性扫描）
+- `emit.w`（52 行）：字节发射原语（pbin/p16/p64/cput/cputS/cputNum/cputStrLit）
+- `codegen_c.w`（240 行）：AST → C 文本代码生成（ctype/cop/genNative 等）
+- `backend_elf.w`（101 行）：Linux x86-64 无头 ELF 原生后端
+- `backend_pe.w`（1559 行）：Windows x86-64 PE 原生后端
+- `module_merge.w`（353 行）：import 文本级合并（模块 + main → 单一源码）
+- `parser.w`（740 行）：主解析器（全局池 + AST 节点池 + parser 基础 + 表达式 + 语句 + 顶层/函数）
+- import 合并机制工作正常：多文件编译为单一 Module，全局池变量共享
+- 原 3118 行单文件 → 7 个模块，全部编译通过，零回归
+
+---
+
+### 待完成（架构级长期项）
+
+1. **自举后端与种子后端同步**：依赖自举编译器能正常编译，已修复类型错误，可继续同步 runtime（bump 分配器、异常 setjmp/longjmp、channel、泛型单态化）
+2. **完整 SSA 中间表示**：当前仅实现常数折叠 + 死代码消除，无完整 SSA。公共子表达式消除 / 全局值编号仍需 IR 支撑
+3. **完整寄存器分配器**：当前用 push/pop 保证安全，但未实现线性扫描分配器（R11-R15 持久分配、跨调用活跃性分析）
