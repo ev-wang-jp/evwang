@@ -4,10 +4,12 @@
 
 namespace wlang {
 
+static int s_labelCounter = 0;
+
 std::string A64Codegen::freshLabel(const std::string& prefix) {
-    static int counter = 0;
-    return "." + prefix + "_" + std::to_string(counter++);
+    return "." + prefix + "_" + std::to_string(s_labelCounter++);
 }
+
 void A64Codegen::openScope() { scopes_.emplace_back(); }
 void A64Codegen::closeScope() { scopes_.pop_back(); }
 
@@ -26,11 +28,6 @@ LocalInfo* A64Codegen::findVar(const std::string& name) {
     return nullptr;
 }
 
-int A64Codegen::lookupLocal(const std::string& name) {
-    auto* li = findVar(name);
-    return li ? li->offset : 0;
-}
-
 std::string A64Codegen::labelOf(const std::string& fn) {
     return std::string(".fn_") + fn;
 }
@@ -40,23 +37,70 @@ void A64Codegen::collectFuncSignatures(Module& m) {
         A64FnInfo fi;
         fi.ret = fn.retType;
         fi.isExtern = fn.isExtern;
-        fi.isVariadic = fn.variadic;
         fi.paramCount = (int)fn.params.size();
         funcs_[fn.name] = fi;
     }
+}
+
+void A64Codegen::collectObjDecls(Module& m) {
+    for (auto& obj : m.objs) {
+        ObjInfo oi;
+        int off = 0;
+        for (auto& f : obj.fields) {
+            FieldInfo fi;
+            fi.name = f.name;
+            fi.offset = off;
+            fi.type = f.type;
+            oi.fields.push_back(fi);
+            off += 8;
+        }
+        oi.totalSize = off;
+        objs_[obj.name] = oi;
+    }
+}
+
+int A64Codegen::elemSizeOf(const Type& t) {
+    int s = t.size();
+    return s <= 0 ? 8 : s;
+}
+
+Type A64Codegen::elemTypeOf(Expr* base) {
+    if (!base) return Type{};
+    return base->type;
 }
 
 bool A64Codegen::generateNative(Module& m, A64Emitter& emitter, std::string& err) {
     em = &emitter;
     err_ = "";
     collectFuncSignatures(m);
+    collectObjDecls(m);
 
     emitter.startSection(".text", 16);
+
     emitter.defineLabel("_start");
 
-    emitter.emitMovImm(A64Emitter::X0, 0);
+    std::string mainName = "main";
+    for (auto& fn : m.funcs) {
+        if (fn.name == "wmain" || fn.name == "main") { mainName = fn.name; break; }
+    }
+    emitter.emitBl(labelOf(mainName));
+
     emitter.emitMovImm(A64Emitter::X8, 93);
     emitter.put32(0xD4000001u);
+
+    for (auto& fn : m.funcs) {
+        if (fn.isExtern) continue;
+        genFn(fn);
+    }
+
+    if (!strLits_.empty()) {
+        em->startSection(".rodata", 16);
+        for (auto& [lbl, str] : strLits_) {
+            em->defineLabel(lbl);
+            for (char c : str) em->put8((uint8_t)c);
+            em->put8(0);
+        }
+    }
 
     return true;
 }
@@ -71,22 +115,55 @@ void A64Codegen::genFn(FnDecl& fn) {
 
     em->defineLabel(labelOf(fn.name));
 
-    int paramsOnReg = std::min(8, (int)fn.params.size());
-    int paramsOnStack = (int)fn.params.size() - paramsOnReg;
+    em->emitSubImm(A64Emitter::SP, A64Emitter::SP, 16);
+    em->emitSturReg(A64Emitter::FP, A64Emitter::SP, 0);
+    em->emitSturReg(A64Emitter::LR, A64Emitter::SP, 8);
+    em->emitMovReg(A64Emitter::FP, A64Emitter::SP);
 
+    int paramsOnReg = std::min(8, (int)fn.params.size());
     for (int i = 0; i < paramsOnReg; i++) {
         LocalInfo li;
         li.offset = allocLocal();
+        li.isParam = true;
         scopes_.back()[fn.params[i].name] = li;
+        em->emitSturReg(A64Emitter::X0 + i, A64Emitter::FP, li.offset);
+    }
+
+    int callBuf = 16 * 256;
+    frameSize_ = (frameSize_ + callBuf + 15) & ~15;
+    if (frameSize_ > 0) {
+        em->emitSubImm(A64Emitter::SP, A64Emitter::SP, frameSize_);
     }
 
     if (fn.body) {
         genStmt(fn.body.get());
     }
+
+    std::string retLabel = ".Lret_" + curFn_;
+    em->defineLabel(retLabel);
+    em->emitMovReg(A64Emitter::SP, A64Emitter::FP);
+    em->emitLdurReg(A64Emitter::FP, A64Emitter::SP, 0);
+    em->emitLdurReg(A64Emitter::LR, A64Emitter::SP, 8);
+    em->emitAddImm(A64Emitter::SP, A64Emitter::SP, 16);
+    em->emitRet();
+}
+
+void A64Codegen::genArrayDecl(std::vector<int>& sizes) {
+    (void)sizes;
+}
+
+void A64Codegen::genPrint(Stmt* s) {
+    for (auto& item : s->printItems) {
+        genExpr(item.get());
+    }
+    em->emitMovImm(A64Emitter::X0, 0);
 }
 
 void A64Codegen::genStmt(Stmt* s) {
     if (!s) return;
+    if (s->line > 0) {
+        em->emitComment(".line " + std::to_string(s->line));
+    }
     switch (s->kind) {
     case StmtKind::Block:
         openScope();
@@ -102,15 +179,15 @@ void A64Codegen::genStmt(Stmt* s) {
         scopes_.back()[s->letName] = li;
         if (s->init) {
             genExpr(s->init.get());
-            em->emitSturReg(A64Emitter::X0, A64Emitter::SP, li.offset);
         } else {
             em->emitMovImm(A64Emitter::X0, 0);
-            em->emitSturReg(A64Emitter::X0, A64Emitter::SP, li.offset);
         }
+        em->emitSturReg(A64Emitter::X0, A64Emitter::FP, li.offset);
         break;
     }
     case StmtKind::ReturnStmt:
         if (s->retExpr) genExpr(s->retExpr.get());
+        em->emitB(".Lret_" + curFn_);
         break;
     case StmtKind::IfStmt: {
         auto endLabel = freshLabel("endif");
@@ -149,6 +226,7 @@ void A64Codegen::genStmt(Stmt* s) {
     case StmtKind::ForStmt: {
         auto beginLabel = freshLabel("for");
         auto endLabel = freshLabel("forend");
+        loopLabels_.push_back({ beginLabel, endLabel });
         openScope();
         if (s->forInit) genStmt(s->forInit.get());
         em->defineLabel(beginLabel);
@@ -162,8 +240,111 @@ void A64Codegen::genStmt(Stmt* s) {
         em->emitB(beginLabel);
         em->defineLabel(endLabel);
         closeScope();
+        loopLabels_.pop_back();
         break;
     }
+    case StmtKind::BreakStmt:
+        if (!loopLabels_.empty()) em->emitB(loopLabels_.back().second);
+        break;
+    case StmtKind::ContinueStmt:
+        if (!loopLabels_.empty()) em->emitB(loopLabels_.back().first);
+        break;
+    case StmtKind::PrintStmt:
+        genPrint(s);
+        break;
+    case StmtKind::ThrowStmt:
+        if (s->throwCode) genExpr(s->throwCode.get());
+        em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+        em->emitMovReg(A64Emitter::X0, A64Emitter::X19);
+        em->emitBl("longjmp");
+        break;
+    case StmtKind::TryStmt: {
+        int jmpBufOff = nextLocalOff_;
+        nextLocalOff_ += 32;
+        frameSize_ += 32;
+        em->emitAddImm(A64Emitter::X0, A64Emitter::FP, jmpBufOff);
+        em->emitMovReg(A64Emitter::X19, A64Emitter::X0);
+        em->emitBl("setjmp");
+        std::string lCatch = freshLabel("catch");
+        std::string lEnd = freshLabel("try_end");
+        em->emitCmpImm(A64Emitter::X0, 0);
+        em->emitBne(lCatch);
+        if (s->tryBody) genStmt(s->tryBody.get());
+        em->emitB(lEnd);
+        em->defineLabel(lCatch);
+        for (auto& cb : s->catchBodies) genStmt(cb.get());
+        em->defineLabel(lEnd);
+        if (s->finallyBody) genStmt(s->finallyBody.get());
+        break;
+    }
+    case StmtKind::GcStmt:
+        em->emitComment("gc: not implemented on arm64 (requires inline runtime)");
+        break;
+    case StmtKind::ChanSendStmt:
+        em->emitComment("chan send: not implemented on arm64");
+        break;
+    case StmtKind::GoStmt: {
+        em->emitMovImm(A64Emitter::X0, 0);
+        em->emitStrReg(A64Emitter::X0, A64Emitter::SP, -16);
+        em->emitMovImm(A64Emitter::X1, 0);
+        em->emitMovImm(A64Emitter::X2, 0);
+        em->emitMovImm(A64Emitter::X3, 0);
+        em->emitAddImm(A64Emitter::X0, A64Emitter::SP, -16);
+        em->emitBl("pthread_create");
+        break;
+    }
+    case StmtKind::MutexStmt:
+        em->emitComment("mutex: not implemented on arm64");
+        break;
+    case StmtKind::WgStmt:
+        em->emitComment("waitgroup: not implemented on arm64");
+        break;
+    case StmtKind::SelectStmt:
+        em->emitComment("select: not implemented on arm64");
+        break;
+    case StmtKind::AtomicStmt: {
+        if (s->atomicSub == Stmt::FetchAdd) {
+            genExpr(s->atomicPtr.get());
+            em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+            genExpr(s->atomicDelta.get());
+            em->emitMovReg(A64Emitter::X2, A64Emitter::X0);
+            std::string retry = freshLabel("atomic_retry");
+            std::string done = freshLabel("atomic_done");
+            em->emitLdxr(3, A64Emitter::X1);
+            em->emitAddReg(4, 3, A64Emitter::X2);
+            em->emitStxr(5, 4, A64Emitter::X1);
+            em->emitCmpImm(5, 0);
+            em->emitBne(retry);
+            em->emitMovReg(A64Emitter::X0, 3);
+            em->emitB(done);
+            em->defineLabel(retry);
+            em->emitB(retry);
+            em->defineLabel(done);
+        } else if (s->atomicSub == Stmt::Load) {
+            genExpr(s->atomicPtr.get());
+            em->emitLdar(A64Emitter::X0, A64Emitter::X0);
+        } else if (s->atomicSub == Stmt::Store) {
+            genExpr(s->atomicPtr.get());
+            em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+            genExpr(s->atomicDelta.get());
+            em->emitStlr(A64Emitter::X0, A64Emitter::X1);
+        }
+        break;
+    }
+    case StmtKind::YieldStmt:
+        em->emitBl("sched_yield");
+        break;
+    case StmtKind::SleepStmt:
+        if (s->sleepMs) genExpr(s->sleepMs.get());
+        em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+        em->emitMovImm(A64Emitter::X0, 0);
+        em->emitStrReg(A64Emitter::X1, A64Emitter::SP, 0);
+        em->emitMovImm(A64Emitter::X1, 0);
+        em->emitBl("nanosleep");
+        break;
+    case StmtKind::UnsafeStmt:
+        if (s->unsafeBody) genStmt(s->unsafeBody.get());
+        break;
     default: break;
     }
 }
@@ -171,14 +352,14 @@ void A64Codegen::genStmt(Stmt* s) {
 void A64Codegen::loadVar(const std::string& name) {
     auto* li = findVar(name);
     if (li) {
-        em->emitLdurReg(A64Emitter::X0, A64Emitter::SP, li->offset);
+        em->emitLdurReg(A64Emitter::X0, A64Emitter::FP, li->offset);
     }
 }
 
 void A64Codegen::storeToVar(const std::string& name) {
     auto* li = findVar(name);
     if (li) {
-        em->emitSturReg(A64Emitter::X0, A64Emitter::SP, li->offset);
+        em->emitSturReg(A64Emitter::X0, A64Emitter::FP, li->offset);
     }
 }
 
@@ -188,17 +369,22 @@ void A64Codegen::genExpr(Expr* e) {
     case ExprKind::IntLit:
         em->emitMovImm(A64Emitter::X0, (uint64_t)e->ival);
         break;
-    case ExprKind::StrLit:
-        em->emitMovImm(A64Emitter::X0, 0);
+    case ExprKind::StrLit: {
+        std::string lbl = freshLabel("str");
+        strLits_.push_back({lbl, e->str});
+        em->emitAdrp(A64Emitter::X0, lbl);
+        em->emitAddLo12(A64Emitter::X0, A64Emitter::X0, lbl);
         break;
+    }
     case ExprKind::Var:
         loadVar(e->name);
         break;
     case ExprKind::Bin: {
         genExpr(e->lhs.get());
-        em->emitSturReg(A64Emitter::X0, A64Emitter::SP, -nextLocalOff_ - 24);
+        int saveOff = allocLocal();
+        em->emitSturReg(A64Emitter::X0, A64Emitter::FP, saveOff);
         genExpr(e->rhs.get());
-        em->emitLdurReg(A64Emitter::X1, A64Emitter::SP, -nextLocalOff_ - 24);
+        em->emitLdurReg(A64Emitter::X1, A64Emitter::FP, saveOff);
         switch (e->op) {
         case Tok::Plus:  em->emitAddReg(A64Emitter::X0, A64Emitter::X1, A64Emitter::X0); break;
         case Tok::Minus: em->emitSubReg(A64Emitter::X0, A64Emitter::X1, A64Emitter::X0); break;
@@ -210,7 +396,7 @@ void A64Codegen::genExpr(Expr* e) {
         case Tok::Le:
         case Tok::Ge: {
             em->emitCmpReg(A64Emitter::X1, A64Emitter::X0);
-            auto skip = freshLabel("cmpend");
+            auto skip = freshLabel("cmptrue");
             auto done = freshLabel("cmpdone");
             em->emitMovImm(A64Emitter::X0, 0);
             em->emitB(done);
@@ -233,25 +419,91 @@ void A64Codegen::genExpr(Expr* e) {
     }
     case ExprKind::Assign: {
         genExpr(e->rhs.get());
-        storeToVar(e->target->name);
+        if (e->target && e->target->kind == ExprKind::Var) {
+            storeToVar(e->target->name);
+        }
         break;
     }
     case ExprKind::Call: {
         int n = (int)e->args.size();
-        int saveOff = -nextLocalOff_ - 16;
+        int saveOff = allocLocal();
         for (int i = 0; i < n; i++) {
             genExpr(e->args[i].get());
-            em->emitSturReg(A64Emitter::X0, A64Emitter::SP, saveOff - i * 16);
+            em->emitSturReg(A64Emitter::X0, A64Emitter::FP, saveOff + i * 16);
         }
         for (int i = 0; i < std::min(n, 8); i++) {
             int reg = A64Emitter::X0 + i;
-            em->emitLdurReg(reg, A64Emitter::SP, saveOff - i * 16);
+            em->emitLdurReg(reg, A64Emitter::FP, saveOff + i * 16);
         }
         em->emitBl(labelOf(e->callee));
         break;
     }
     case ExprKind::Cast:
         genExpr(e->castSrc.get());
+        break;
+    case ExprKind::Index: {
+        genExpr(e->base.get());
+        em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+        genExpr(e->index.get());
+        int esz = elemSizeOf(e->base->type);
+        if (esz != 8) {
+            em->emitMovImm(A64Emitter::X2, (uint64_t)esz);
+            em->emitMulReg(A64Emitter::X0, A64Emitter::X0, A64Emitter::X2);
+        }
+        em->emitAddReg(A64Emitter::X0, A64Emitter::X1, A64Emitter::X0);
+        em->emitLdurReg(A64Emitter::X0, A64Emitter::X0, 0);
+        break;
+    }
+    case ExprKind::Member: {
+        genExpr(e->object.get());
+        int fieldOff = 0;
+        auto it = objs_.find(e->object->type.objName);
+        if (it != objs_.end()) {
+            for (auto& f : it->second.fields) {
+                if (f.name == e->member) { fieldOff = f.offset; break; }
+            }
+        }
+        if (fieldOff != 0) em->emitAddImm(A64Emitter::X0, A64Emitter::X0, fieldOff);
+        break;
+    }
+    case ExprKind::Star: {
+        genExpr(e->operand.get());
+        em->emitLdurReg(A64Emitter::X0, A64Emitter::X0, 0);
+        break;
+    }
+    case ExprKind::MethodCall: {
+        int n = (int)e->args.size();
+        int saveOff = allocLocal();
+        for (int i = 0; i < n; i++) {
+            genExpr(e->args[i].get());
+            em->emitSturReg(A64Emitter::X0, A64Emitter::FP, saveOff + i * 16);
+        }
+        for (int i = 0; i < std::min(n, 8); i++) {
+            int reg = A64Emitter::X0 + i;
+            em->emitLdurReg(reg, A64Emitter::FP, saveOff + i * 16);
+        }
+        em->emitBl(labelOf(e->member));
+        break;
+    }
+    case ExprKind::GcNew:
+        em->emitComment("gc new: not implemented on arm64");
+        em->emitMovImm(A64Emitter::X0, 0);
+        break;
+    case ExprKind::StackNew:
+        em->emitComment("stack new: not implemented on arm64");
+        em->emitMovImm(A64Emitter::X0, 0);
+        break;
+    case ExprKind::ChanMake:
+        em->emitComment("chan make: not implemented on arm64");
+        em->emitMovImm(A64Emitter::X0, 0);
+        break;
+    case ExprKind::ChanRecv:
+        em->emitComment("chan recv: not implemented on arm64");
+        em->emitMovImm(A64Emitter::X0, 0);
+        break;
+    case ExprKind::GoCall:
+        em->emitComment("go call: not implemented on arm64");
+        em->emitMovImm(A64Emitter::X0, 0);
         break;
     default:
         em->emitMovImm(A64Emitter::X0, 0);

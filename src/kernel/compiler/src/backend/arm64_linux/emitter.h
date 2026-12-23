@@ -29,6 +29,8 @@ enum Reloc64 {
     R_AARCH64_ADR_GOT_PAGE,
     R_AARCH64_LD64_GOT_LO12_NC,
     R_AARCH64_ABS64,
+    R_AARCH64_ADR_PREL_PG_HI21,
+    R_AARCH64_ADD_ABS_LO12_NC,
 };
 
 class A64Emitter {
@@ -47,10 +49,13 @@ public:
     const std::vector<McSection64>& sections() const { return sections_; }
     const std::unordered_map<std::string, LabelLoc>& labels() const { return labels_; }
     const std::vector<McReloc64>& relocs() const { return relocs_; }
+    std::vector<McReloc64> unresolvedRelocs() const;
+    std::vector<std::string> externSymbols() const;
 
     void finalizeSections();
     void resolveRelocs();
 
+    void put8(uint8_t b);
     void put32(uint32_t w);
     void put64(uint64_t q);
     void putBytes(const std::vector<uint8_t>& bs);
@@ -85,6 +90,14 @@ public:
     void emitBge(const std::string& label);
     void emitBle(const std::string& label);
     void emitBgt(const std::string& label);
+
+    void emitAdrp(int xd, const std::string& label);
+    void emitAddLo12(int xd, int xn, const std::string& label);
+
+    void emitLdxr(int ws, int xn);
+    void emitStxr(int ws, int wt, int xn);
+    void emitLdar(int ws, int xn);
+    void emitStlr(int wt, int xn);
 
     void emitComment(const std::string& s);
 
