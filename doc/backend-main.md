@@ -40,7 +40,7 @@ systemd 托管 `main_server.service`。
 ├── config/config.conf 主 + 子服务共享配置（含 jwt_secret）
 ├── logs/              运行日志（evwang.log，追加写入、无轮转）
 ├── db/                所有数据库（自研单文件表引擎，一表一 .tbl）
-│   ├── main/          主服务库（25 个 *.tbl 单文件表）
+│   ├── main/          主服务库（24 个 *.tbl 单文件表）
 │   ├── stock/         股票服务库（stock_server 首次启动后生成）
 │   ├── lang/          语言服务库（language_server 首次启动后生成）
 │   └── meal/          餐品服务库（meal_server 首次启动后生成）
@@ -68,7 +68,7 @@ systemd 托管 `main_server.service`。
 | web/ | 前端 dist | 数百 KB ~ 数 MB |
 | config/config.conf | 配置 | < 1 KB |
 | logs/evwang.log | 单文件日志 | 随运行持续增长（无自动轮转） |
-| db/main/ | 25 个 .tbl | 随数据增长 |
+| db/main/ | 24 个 .tbl | 随数据增长 |
 | db/stock / db/lang / db/meal/ | 子服务 .tbl | 子服务首次启动后生成 |
 | res/files / res/videos / res/softwares / res/showcases/ | 上传文件 | 取决于上传量 |
 | res/projects.json | 项目管理元数据（自营项目同源展示） | < 数 KB（随项目数增长） |
@@ -78,11 +78,11 @@ systemd 托管 `main_server.service`。
 
 1. **刚装完**：bin/web/config/logs/db/{main,stock,lang,meal}/res/{files,videos,softwares,showcases}/services 已建；
    db/main 为空，等待首次启动。
-2. **主服务首次启动**：db/main 写入 25 个 `.tbl`（bootstrapSchema 落盘），
+2. **主服务首次启动**：db/main 写入 24 个 `.tbl`（bootstrapSchema 落盘），
    logs/evwang.log 开始写入。
 3. **Web 上传并启动子服务后**：services/ 出现子服务二进制；三个子服务复用同一份
-   引擎 schema，首次启动会先建 25 张主表再追加业务表，物理上分别落盘
-   db/stock 31 个、db/lang 29 个、db/meal 26 个 `.tbl`（其中 25 张主表大多为空、业务不使用）。
+   引擎 schema，首次启动会先建 24 张主表再追加业务表，物理上分别落盘
+   db/stock 30 个、db/lang 28 个、db/meal 27 个 `.tbl`（其中 24 张主表大多为空、业务不使用）。
 4. **上传视频 / 门面 / 软件 / 网盘文件后**：res/videos、res/showcases、res/softwares、res/files 出现对应文件。
 
 ### 2.2 安装脚本

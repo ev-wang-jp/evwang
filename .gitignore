@@ -1,0 +1,30 @@
+# 编译产物（统一归集于 output/，不入库）
+output/
+
+# 构建中间目录
+build/
+**/build/
+**/*.vcxproj
+**/*.vcxproj.filters
+**/*.sln
+**/CMakeCache.txt
+**/CMakeFiles/
+
+# 自举生成的编译器产物（100MB+，本地生成）
+*.exe
+!src/kernel/compiler/src/*.exe
+
+# Python
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Electron 打包产物
+dist_electron/
+
+# IDE
+.vscode/
+.idea/
+*.swp

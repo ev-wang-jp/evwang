@@ -43,7 +43,7 @@ language_server [--port 8001] [--bind 0.0.0.0] [--data-root /home/user/data] [--
 优先级：命令行 `--port` > `config.conf` `http.language_port` > 编译期默认 8001。
 Web 上传时**启动命令留空**即可。
 
-## 4. 数据库表（db/lang，5 张业务表）
+## 4. 数据库表（db/lang，4 张业务表）
 
 数据库目录 `<data_root>/db/lang`，与主服务 / 股票服务数据互不干扰。
 `db::Engine::bootstrapSchema()` 会自动建 `users` 表；业务表在 `ensureSchema()` 里

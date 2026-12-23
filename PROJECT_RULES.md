@@ -15,10 +15,9 @@ e:/project/
 │   │   ├── language_server/语言服务（C++20）
 │   │   └── meal_server/    餐品服务（C++20）
 │   └── frontend/       前端应用
-│       ├── web/            Web 管理端（Vue3 + Vite）
 │       ├── assistant/      PC 助手（Qt6）
-│       ├── factory-com/    工厂通讯（uni-app）
-│       └── leadapp/        获客 Agent（Python FastAPI）
+│       ├── factory-com/ 工厂通讯（uni-app）
+│       └── leadapp/       获客 Agent（Python FastAPI + Electron）
 ├── script/              构建/部署脚本
 │   ├── backend/
 │   ├── frontend/

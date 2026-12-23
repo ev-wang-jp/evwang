@@ -16,16 +16,13 @@ Python FastAPI Web 应用，多平台获客线索抓取：B站官方 API + 抖�
 src/frontend/leadapp/
 ├── app.py              FastAPI 主入口（路由 + 会话管理）
 ├── crawler.py          爬虫核心（B站 WBI 签名 + Playwright 浏览器管理）
-├── requirements.txt    Python 依赖
-├── templates/          Jinja2 模板
-│   ├── login.html      登录页
-│   ├── index.html      创建任务 + 任务列表
-│   ├── progress.html   任务进度（自动轮询）
-│   └── result.html     结果页（意向客户列表）
-├── static/
-│   └── style.css       全局样式
-└── cookies/            各平台登录 cookie（运行时生成）
+└── dist_electron/      Electron 打包产物（win-unpacked/）
+    └── win-unpacked/   Windows 免安装版（app.asar 含前端构建产物）
 ```
+
+> 注：早期版本的 `requirements.txt` / `templates/` / `static/` / `cookies/` 已合并入
+> Electron 打包产物（`dist_electron/win-unpacked/resources/app.asar/`），源码侧仅保留
+> `app.py` + `crawler.py` 两个 Python 文件。
 
 ## 功能流程
 

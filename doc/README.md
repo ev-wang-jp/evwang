@@ -10,10 +10,9 @@ src/
 ├── backend/stock_server    独立股票行情 + 量化表框架（新浪代理，自行建表）→ stock_server
 ├── backend/language_server 独立语言学习服务（词库 / 积分 / 排名，自行建表）→ language_server
 ├── backend/meal_server     独立餐品服务（菜品 / 做法步骤 / 点击热度）→ meal_server
-├── frontend/web        Web 前端（Vue3 / Vite / Element Plus）
 ├── frontend/assistant  PC 助手（Qt6 桌面工具集，几十个功能 Tab）
 ├── frontend/factory-com 工厂通讯（uni-app 单工程：管理员 H5 上位机 + 安卓客户端 App）
-├── frontend/leadapp    获客查询 Agent（Python FastAPI Web，多平台爬虫）
+├── frontend/leadapp    获客查询 Agent（Python FastAPI + Playwright，已打包为 Electron 桌面应用）
 └── kernel/             W 语言生态
     ├── assemble        W 语言编译器（C++ 种子 → 纯 W 自举）
     ├── os              WOS 操作系统内核（W 实现）
@@ -40,9 +39,6 @@ src/
   支持菜品上传（做法为可增删的步骤列表，按换行存储）、分类筛选、热度点击计数。
   不连接主服务数据库，仅共享 `jwt_secret` 自行鉴权。
 
-- **frontend/web**：后端配套 Web 管理端，页面与主服务模块一一对应，
-  自带登录鉴权、国际化（zh/en/ja）、主题布局，产物 `dist/` 由主服务静态托管。
-
 - **frontend/assistant**：Qt6 跨平台桌面工具集：系统信息/进程/软件分析、网络诊断
   抓包、SSH/SFTP 远程、数据库、AI 聊天、股市行情、英雄联盟辅助等数十个 Tab。
 
@@ -55,11 +51,11 @@ src/
   B站走官方 API + WBI 签名，抖音/快手/小红书用 Playwright 浏览器自动化。
   服务端渲染（Jinja2），无需前端构建，直接 `python app.py` 启动。
 
-- **kernel/compiler**：W 系统级语言编译器。C++ 种子实现 → 编译 `selfhost/parser.w`
-  得纯 W 版 → 自举固定点校验，产物 `output/kernel/compiler/wlang(.exe)`；
+- **kernel/compiler**：W 系统级语言编译器。C++ 种子实现 → 编译 `src_w/frontend/parser.w`
+  得纯 W 版 → 自举固定点校验，产物 `output/kernel/wlang_bootstrap.exe`；
   统一平铺标准库（16 个 .w + 1 个跨平台 C shim，无 linux/win32/native 子目录）；
   已支持**内存安全**（边界+空指针+unsafe 块）、**保守式标记清除 GC**、
-  **异常**（setjmp/longjmp + 错误码系统）、**并发**（单线程 ucontext M:N 调度器 + goroutine + channel + mutex + WaitGroup）。
+  **异常**（setjmp/longjmp + 错误码系统）、**并发**（goroutine + channel + mutex + WaitGroup）。
 
 - **kernel/os**：W 语言实现的操作系统内核，`kstart.w` 为入口，
   含进程/调度、块 I/O 与 EXT2 文件系统、网络。由 wlang `-native` 编译为 `kernel.bin`。
@@ -67,6 +63,10 @@ src/
 - **kernel/wdb**：CDB 对标调试器，W 语言实现、跨平台（Win32 Debug API / Linux ptrace
   下沉到 C shim，W 层不感知平台）。命令集对标 CDB（bp/u/r/db/g/t/k/x 全套 40+ 命令）。
   W 层逻辑已闭环，待 shim 实现后即可编译运行。
+
+- **kernel/wit**：纯 W 实现的分布式版本控制系统，对象格式与 git 兼容（SHA1 内容寻址
+  + zlib 压缩对象），远程互操作走 HTTP smart protocol。当前本地闭环（init/add/commit/log/
+  diff/status/branch/checkout）已完成，clone/push 待补。
 
 ## 构建与部署（script/）
 
@@ -78,12 +78,13 @@ src/
 output/
 ├── backend/{main_server,stock_server,language_server,meal_server}  后端可执行
 ├── frontend/
-│   ├── web/                 Web 前端静态页（dist 内容）
 │   ├── assistant/           PC 助手（含 tools/）
 │   └── factory-com/         工厂通讯（h5/ 管理端静态页 + app/ 安卓客户端资源包）
 └── kernel/
-    ├── assemble/wlang(.exe) W 编译器
-    └── os/kernel.bin           WOS 内核映像
+    ├── wlang_bootstrap.exe  W 自举编译器（110MB x86_64 PE）
+    ├── os/kernel.bin         WOS 内核映像
+    ├── wdb/wdb.exe           W 调试器
+    └── wit/wit.exe           W 版 git
 ```
 
 | 脚本 | 用途 | 最终产物 |
@@ -93,12 +94,14 @@ output/
 | `back_stock_server_build.sh` | 单独编译股票服务 | `output/backend/stock_server` |
 | `back_language_server_build.sh` | 单独编译语言服务 | `output/backend/language_server` |
 | `back_meal_server_build.sh` | 单独编译餐品服务 | `output/backend/meal_server` |
-| `front_web_build.sh` | Web 前端构建（npm） | `output/frontend/web/` |
+| `front_web_build.sh` | Web 前端构建（npm）⚠️ web/ 目录本检出缺失，脚本待源码回归 | `output/frontend/web/` |
 | `front_assistant_build.sh` | PC 助手构建（cmake+Qt6，`-e online\|offline`） | `output/frontend/assistant/` |
 | `front_factory_build.sh` | 工厂通讯构建（uni-app：H5 管理端 + App 资源包） | `output/frontend/factory-com/` |
-| `front_leadapp_build.sh` | 获客 Agent 打包（Python 应用：源码 + 模板 + 静态） | `output/frontend/leadapp/` |
-| `kernel_assemble_build.sh` | W 编译器自举构建（自动检测 Linux/Windows 分派内层脚本） | `output/kernel/compiler/wlang(.exe)` |
-| `kernel_os_build.sh` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
+| `front_leadapp_build.sh` | 获客 Agent 打包（Electron：源码 + 模板 + 静态） | `output/frontend/leadapp/` |
+| `kernel_assemble_build.ps1` | W 编译器自举构建（Windows：cmake 种子 -> parser.w 自举） | `output/kernel/wlang_bootstrap.exe` |
+| `kernel_os_build.ps1` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
+| `kernel_wdb_build.ps1` | W 调试器编译 | `output/kernel/wdb/wdb.exe` |
+| `kernel_wit_build.ps1` | W 版 git 编译 | `output/kernel/wit/wit.exe` |
 | `config.example.conf` | 后端配置模板（安装时 sed 生成） | — |
 
 单根目录部署（默认 `/home/user/data`），二进制/前端/配置与
@@ -116,13 +119,13 @@ Web 上传启动命令留空即可对齐。
 # 1. 编译
 bash script/backend/back_server_build.sh        # 主服务（cmake + g++ + libssl）
 bash script/backend/back_meal_server_build.sh   # 餐品子服务（如需「吃了么」）
-bash script/frontend/front_web_build.sh          # 前端（node/npm）
-bash script/kernel/kernel_assemble_build.sh    # W 编译器（自动分派 Linux/Windows）
+# bash script/frontend/front_web_build.sh        # Web 前端（⚠️ web/ 源码本检出缺失）
+powershell script/kernel/kernel_assemble_build.ps1  # W 编译器（cmake 种子 -> parser.w 自举）
 
 # 2. 部署主服务（root）
 sudo bash script/backend/back_server_install.sh --data-root /home/user/data
-#    → 删旧二进制 → 装新主服务 + 前端 + 配 systemd + 启动
-#    → 浏览器访问 http://服务器IP
+#    -> 删旧二进制 -> 装新主服务 + 前端 + 配 systemd + 启动
+#    -> 浏览器访问 http://服务器IP
 
 # 3. 部署子服务
 #    打开 Web「服务管理」页，上传 stock_server / language_server / meal_server 二进制，
@@ -136,18 +139,14 @@ sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 
 | 文档 | 项目 | 核心内容 |
 |------|------|------|
-| [backend-main.md](backend-main.md) | 主服务 main_server | 架构 / 部署 / 编码约定 / 完整 API / 35 张表设计 |
+| [backend-main.md](backend-main.md) | 主服务 main_server | 架构 / 部署 / 编码约定 / 完整 API / 24 张表设计 |
 | [backend-stock.md](backend-stock.md) | 股票服务 stock_server | 架构 / 编码约定 / 6 张量化表模子 / 接口 |
-| [backend-language.md](backend-language.md) | 语言服务 language_server | 架构 / 编码约定 / 5 张业务表 / 接口 |
-| [backend-meal.md](backend-meal.md) | 餐品服务 meal_server | 架构 / 编码约定 / 菜品表 / 接口 |
-| [frontend-web.md](frontend-web.md) | Web 前端 | 构建 / 页面 / 国际化 / 主题 |
+| [backend-language.md](backend-language.md) | 语言服务 language_server | 架构 / 编码约定 / 4 张业务表 / 接口 |
+| [backend-meal.md](backend-meal.md) | 餐品服务 meal_server | 架构 / 编码约定 / 3 张业务表 / 接口 |
 | [frontend-assistant.md](frontend-assistant.md) | PC 助手 | 构建 / 依赖 / 功能 Tab / 联调 |
 | [frontend-factory-com.md](frontend-factory-com.md) | 工厂通讯 | 架构 / 构建 / 存储卡 / 协议 |
 | [frontend-leadapp.md](frontend-leadapp.md) | 获客查询 Agent | 技术栈 / 爬虫实现 / 流程 / 本地运行 |
 | [kernel-assemble.md](kernel-assemble.md) | W 编译器 | 自举构建 / 语言规范 / 裸机能力 |
 | [kernel-os.md](kernel-os.md) | WOS 内核 | 模块分层 / 启动流程 / 兼容度 |
-<<<<<<< HEAD
-| [kernel-wit.md](kernel-wit.md) | wit 版本控制 | 命令 / 对象格式 / git 互操作 / 对 W 语言的需求 |
-=======
 | [kernel-wdb.md](kernel-wdb.md) | W 调试器 | 架构分层 / 40+ CDB 命令 / 跨平台抽象 / 编译器需求 |
->>>>>>> e21a110ea8ab6a951857457354ec82b63a515144e86e3bcfb6a1a8ea4eac7192
+| [kernel-wit.md](kernel-wit.md) | wit 版本控制 | 命令 / 对象格式 / git 互操作 / 对 W 语言的需求 |

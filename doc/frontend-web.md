@@ -1,5 +1,10 @@
 # Web 前端（使用方法）
 
+> **⚠️ 当前状态：`src/frontend/web/` 目录在本检出中不存在。**
+> 本文件为历史设计文档，描述 Vue3 + Vite + Element Plus 技术栈的 Web 管理端。
+> 构建脚本 `script/frontend/front_web_build.sh` 仍在，但运行会因源码缺失而失败。
+> 如需恢复，请从历史分支取回 `src/frontend/web/` 源码。
+
 `src/frontend/web` 是后端的配套 Web 管理端：Vue3 + Vite + Element Plus +
 Pinia + vue-i18n + vue-router。页面与后端模块一一对应，构建产物由后端静态托管。
 

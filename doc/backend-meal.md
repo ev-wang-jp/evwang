@@ -38,7 +38,7 @@ meal_server [--port 8002] [--bind 0.0.0.0] [--data-root /home/user/data] [--jwt-
 优先级：命令行 `--port` > `config.conf` `http.meal_port` > 编译期默认 8002。
 Web 上传时**启动命令留空**即可（端口与密钥自动从 `config.conf` 读取）。
 
-## 4. 数据库表（db/meal，1 张业务表）
+## 4. 数据库表（db/meal，3 张业务表）
 
 数据库目录 `<data_root>/db/meal`，与主服务 / 股票 / 语言服务数据互不干扰。
 `db::Engine::bootstrapSchema()` 自动建 `users` 表；业务表 `meal_dishes` 在
@@ -54,12 +54,32 @@ Web 上传时**启动命令留空**即可（端口与密钥自动从 `config.con
 | id | 自增 | 主键 |
 | name | — | 菜名 |
 | category | — | 分类（8 类白名单） |
+| image | 空 | 菜品图片 |
 | clicks | 0 | 热度点击计数 |
 | ingredients | 空 | 用料 |
+| seasonings | 空 | 调料 |
 | method | 空 | 做法步骤（按换行 `\n` 存储） |
 | uploader | 空 | 上传者账号名（系统内置为「系统」） |
 | uploader_id | 0 | 上传者 uid（0 = 系统内置） |
 | created_at | 空 | Unix 时间戳（秒） |
+| status | approved | 审核状态（pending / approved / rejected） |
+| approver_id | 0 | 审核者 uid |
+
+### meal_ingredients — 用料库
+
+| 列 | 默认 | 说明 |
+|----|------|------|
+| id | 自增 | 主键 |
+| name | — | 用料名称 |
+| image | 空 | 用料图片 |
+
+### meal_seasonings — 调料库
+
+| 列 | 默认 | 说明 |
+|----|------|------|
+| id | 自增 | 主键 |
+| name | — | 调料名称 |
+| image | 空 | 调料图片 |
 
 ## 5. 编码约定（同主服务，重点项重述）
 
