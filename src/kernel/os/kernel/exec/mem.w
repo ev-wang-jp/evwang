@@ -321,7 +321,11 @@ w64 fork(w64 parent_pml4) {
         kputs(" err=");
         kput_hex(err);
         kputs("\n");
-        asm("hlt");
+        // 非法访问用户未映射页：杀当前进程而非整机 hlt。
+        // 中断上下文直接走 task_exit：标记 zombie + 调度下一个就绪任务，
+        // 由中断返回路径回到新任务用户态。后续编译测试若发现中断上下文
+        // 调度不安全，可在此处先置 zombie 再由时钟中断统一回收。
+        task_exit(13);
     }
     if ((pte_raw & 0x02) != 0) { return; }
     if ((pte_raw & 0x80) != 0) {
@@ -335,7 +339,8 @@ w64 fork(w64 parent_pml4) {
         if (new_pa == 0) {
             kputs("[pf] OOM at ");
             kput_hex(cr2); kputs("\n");
-            asm("hlt");
+            // COW 页池耗尽：杀当前进程释放其页表与物理页，而非整机 hlt。
+            task_exit(12);
         }
         w64 j = 0;
         while (j < 4096) {

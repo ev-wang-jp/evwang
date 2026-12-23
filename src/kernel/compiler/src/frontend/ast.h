@@ -145,6 +145,9 @@ enum class StmtKind {
     MutexStmt,     // m.lock(); / m.unlock(); —— 也可走 MethodCall
     WgStmt,        // wg.add(delta); / wg.done(); / wg.wait(); —— 也可走 MethodCall
     SelectStmt,    // select { case ch<-v: ... case <-ch: ... default: ... }
+    AtomicStmt,    // atomic.fetch_add(ptr, delta); / atomic.load(ptr); / atomic.store(ptr, val);
+    YieldStmt,     // yield;
+    SleepStmt,     // sleep(ms);
 };
 
 struct Stmt {
@@ -201,6 +204,14 @@ struct Stmt {
     std::vector<ExprPtr> selectRecvChans;     // 每个 case 的接收通道（send case 为空）
     std::vector<StmtPtr> selectBodies;        // 每个 case 的体
     StmtPtr selectDefault;                    // default 块（可为空）
+
+    // AtomicStmt：atomic.fetch_add(ptr, delta); / atomic.load(ptr); / atomic.store(ptr, val);
+    enum AtomicSub { FetchAdd, Load, Store } atomicSub = FetchAdd;
+    ExprPtr atomicPtr;     // 目标指针
+    ExprPtr atomicDelta;   // fetch_add 的增量 / store 的值
+
+    // SleepStmt：sleep(ms);
+    ExprPtr sleepMs;
 };
 
 struct Param {

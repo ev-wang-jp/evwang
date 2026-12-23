@@ -293,10 +293,6 @@ void app_run(wstring name, w64 slot) {
 }
 
 w64 app_load_file_from_fs(wstring name) {
-    w64 emb = wosar_find(name, cb_data, 64000);
-    if (emb > 0) {
-        return emb;
-    }
     if (vfs_root_sb == 0xFFFFFFFFFFFFFFFF) {
         w64 i = 0;
         while (i < hello_len) {
@@ -332,7 +328,9 @@ w64 app_load_file_from_fs(wstring name) {
     }
     w64 size = in_size[f_inode[f]];
     if (size > 64000) { size = 64000; }
-    return vfs_read(f, 0, size);
+    w64 n = vfs_read(f, 0, size);
+    vfs_close(f);
+    return n;
 }
 
 // 每个用户态应用任务独立的应用名缓冲与内核栈：
@@ -383,8 +381,44 @@ w64 app_launch(wstring name, w64 ptype) {
 // [EXECUTIVE] 任务函数（自检 / demo / 服务）
 //     shell 已下沉到用户态（src/kernel/os/user/shell.w），不再作为内核任务。
 // ============================================================
-// 开机初始化文件系统：mkfs + mount RAM 盘。
-// 用户态 shell（无 GUI 前端进程）依赖此文件系统才能 ls/cat/spawn。
+// 开机初始化文件系统：mkfs + mount RAM 盘 + 种子写入 WOSA。
+// 挂载后把 wosar 内嵌的 hex 解码写入磁盘，之后所有应用加载纯走文件系统。
+void seed_one_app(wstring name) {
+    w64 n = wosar_find(name, cb_data, 64000);
+    if (n < 24) {
+        return;
+    }
+    w8 path[32];
+    w64 p = 0;
+    while (p < 32) { path[p] = 0; p = p + 1; }
+    path[0] = '/';
+    w64 s = 0;
+    while (name[s] != 0 && s < 24) {
+        path[1 + s] = name[s];
+        s = s + 1;
+    }
+    path[1 + s] = '.'; path[2 + s] = 'w'; path[3 + s] = 'o';
+    path[4 + s] = 's'; path[5 + s] = 'a'; path[6 + s] = 0;
+    vfs_create(path, IFT_REG);
+    w64 f = vfs_open(path, WF_WRONLY);
+    if (f >= 0xFFFFFFFFFFFFFF00) {
+        return;
+    }
+    vfs_write(f, 0, n);
+    vfs_close(f);
+    kputs("[fs] seeded ");
+    kputs(path);
+    kputs("\n");
+}
+
+void seed_apps_to_disk() {
+    seed_one_app("init");
+    seed_one_app("wnet");
+    seed_one_app("shell");
+    seed_one_app("wcfg");
+    seed_one_app("wlog");
+}
+
 void boot_fs_init() {
     if (vfs_root_sb != 0xFFFFFFFFFFFFFFFF) {
         return;  // 已挂载，幂等跳过
@@ -404,6 +438,38 @@ void boot_fs_init() {
         return;
     }
     kputs("[fs] RAM disk mounted\n");
+    seed_apps_to_disk();
+    // 探测真实块设备（IDE dev1 / AHCI dev2+）：存在则 mkfs + vfs_mount 登记到 mtab。
+    // 真实磁盘与 RAM disk 是独立 sb，路径前缀 /dev/hdN 后续由 vfs resolve 切换。
+    w64 d = 1;
+    while (d < 8) {
+        w64 cap = blk_capacity(d);
+        if (cap > E2_DATA_START + E2_ITABLE_BLOCKS) {
+            kputs("[fs] found disk dev=");
+            kput_dec(d);
+            kputs(" cap=");
+            kput_dec(cap);
+            kputs("\n");
+            w64 merr = e2_mkfs(d);
+            if (merr == ERR_NONE) {
+                w64 r = vfs_mount(d);
+                if (r == ERR_NONE) {
+                    kputs("[fs] disk dev=");
+                    kput_dec(d);
+                    kputs(" mounted\n");
+                } else {
+                    kputs("[fs] disk mount fail r=");
+                    kput_dec(r);
+                    kputs("\n");
+                }
+            } else {
+                kputs("[fs] disk mkfs fail r=");
+                kput_dec(merr);
+                kputs("\n");
+            }
+        }
+        d = d + 1;
+    }
 }
 
 // ============================================================

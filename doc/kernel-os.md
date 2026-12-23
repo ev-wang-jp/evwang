@@ -99,7 +99,7 @@ src/kernel/
 |------|-----|------|
 | 进程/线程管理（proc.w） | `task_create`, `task_entry_launch`, `CMD_*` 分派, `app_run/launch` | 任务生命周期 + 命令号统一入口 + WOSA 应用加载（进程/线程如何实现由执行体规定；调度机制在内核原语层） |
 | 内存管理（mem.w） | `mmu_setup`, `mmu_new_pt`, `fork`, `pf_handler`, `cow_alloc_page` | 四级页表恒等映射 + 用户态页表 + COW 写时复制 |
-| 文件系统（fs.w） | `vfs_mount_root/open/read/write/close`, `e2_mount/read/write` | VFS 分派 + ext2（1024B 块，单块组） |
+| 文件系统（fs.w） | `vfs_mount_root/open/read/write/close`, `e2_mount/read/write` | VFS 分派 + ext2（1024B 块，一级间接块，多块组位图布局） |
 | 网络管理（net.w） | `tcp_init/listen/connect/accept/send/recv`, `udp_handle`, `arp_handle` | TCP 状态机 + socket[64] |
 | 配置管理（config.w） | `kcfg_set/kcfg_find`, `db_create/insert/select/delete` | 键值配置 + 通用表（16 表 × 64 行 × 256B CSV） |
 | IO 管理（io.w） | `blk_read/blk_write`, `bc_get/flush/tick`, `dm_drv_register/dm_begin/dm_dispatch` | 块设备抽象 + LRU 缓存 + WOS-DM v1 驱动间通信 |
@@ -107,7 +107,7 @@ src/kernel/
 | （衍生接口）Shell | `shell_ls/cat/exec`, `task_shell` | help/ls/cat/apprun/fs-test/net-init |
 | 窗口管理器（gui.w） | `gui_init/gui_pump/gui_dispatch`，`gui_win_create/destroy/move/resize/raise/set_title`，`gui_fill/rect/line/text`，`gui_ev_pack/push/pop/has` | 单根窗口树（Z 序）+ 全量重合成 + 鼠标命中测试 + 异步事件队列；`SYS_GUI_*` 48..57 |
 | GUI 编译开关（gui_cfg.w） | `GUI_ENABLED` | 桌面版=1；服务器版由构建脚本 `-NoGUI` 置 0 |
-| WOSA 映像内嵌（wosar.w） | 十六进制字面量内嵌映像 | `gen_wosar.ps1` 将 `*.wosa` 编为字面量，突破 ext2 单文件 12KB 上限 |
+| WOSA 映像内嵌（wosar.w） | 十六进制字面量内嵌映像 | `gen_wosar.ps1` 将 `*.wosa` 编为字面量，开机时一次性解码写入磁盘（seed_apps_to_disk），运行时纯文件系统加载 |
 
 ### kmain 启动序列（严格三层依赖）
 
@@ -193,7 +193,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 | Executive fork/COW | ✅ | 物理页引用计数 + #PF 写时复制 + 子进程独立页表 |
 | Executive 块设备抽象 | ✅ | blk_read 自动路由: AHCI → IDE → RAM 盘 |
 | Executive 块缓存 | ✅ | 64 槽 (dev,blk) LRU |
-| Executive VFS + ext2 | ✅ | 1024B 块 + 单块组 + inode 哈希 |
+| Executive VFS + ext2 | ✅ | 1024B 块 + 一级间接块 + 多块组位图布局 + inode 哈希 + 多挂载点表 |
 | Executive 网络协议栈 | ✅ | ARP/IP/ICMP/UDP/TCP + socket[64] |
 | Executive TCP 状态机 | ✅ | LISTEN/SYN/SYN_RCVD/ESTABLISHED/FIN_WAIT |
 | HAL VGA 文本控制台 | ✅ | 0xB8000 80x25 与 VESA FB 共存（hal/console.w） |
@@ -202,7 +202,8 @@ serial_init()            ← HAL 先开串口（调试通道）
 | Executive Shell 命令 | ✅ | help/ls/cat/fs-test/net-init/demo/apprun |
 | Executive 通用表引擎 | ✅ | 16 表 × 64 行 × 256B CSV，db_create/insert/select/delete |
 | Executive nginx 内核服务 | ✅ | TCP 80 HTTP 静态服务（网络管理引申接口） |
-| 真实磁盘 (IDE + AHCI) | ✅ | RAM 盘仅作兜底回退 |
+| 真实磁盘 (IDE + AHCI) | ✅ | 启动自动探测 dev1..7，mkfs+vfs_mount 登记到 mtab；`/dev/hdN/path` 路径前缀切换 sb |
+| OOM 进程隔离 | ✅ | `pf_handler` not-present/COW 页池耗尽：`task_exit` 杀当前进程，不再整机 hlt |
 | 多核 SMP | ❌ | 从核未唤醒（trampoline 待补）；LAPIC Timer 已就绪，当前仅 BSP 单核心运行 |
 | Executive 窗口管理器 gui | ✅ | 单根窗口树（Z 序）+ 全量重合成 + 鼠标命中测试 + 异步事件队列；`SYS_GUI_*` 48..57 |
 | 信号机制 signal | ✅ | `SYS_SIGNAL/SYS_SIGRETURN`（46/47）：`kill/signal/sigreturn`，分发末尾统一 `iretq_ret` + `sig_try_deliver` |
@@ -361,14 +362,16 @@ API：`dm_drv_register(id, type)` 登记驱动；`dm_begin(type, src, dst, cmd)`
 [0x80..]     flat 代码 + 只读数据（RIP 相对寻址，可整体搬移）
 ```
 
-加载流程（`proc.w` 进程/线程管理）双路径：
+加载流程（`proc.w` 进程/线程管理）：
 
-- **内嵌路径（默认）**：`app_launch(name)` → 从 `exec/wosar.w` 的十六进制字面量
-  解码出 `name.wosa`（`gen_wosar.ps1` 编译期内嵌 init/wnet/shell/wcfg/wlog），
-  校验 magic → `fork()`（COW 用户页表）→ 拷入 2MB 对齐物理区 →
-  `mmu_map_user` 映射到 `0x40000000` → `enter_user` 切 ring3。
-- **ext2 路径（兜底）**：`app_run(name)` → 读 `/name.wosa`（受单文件 12 直接块
-  ≈12KB 上限限制，大服务进程走内嵌路径）。
+- **种子写入（开机一次性）**：`boot_fs_init` 在 mkfs + mount 后调用 `seed_apps_to_disk()`，
+  把 `exec/wosar.w` 的十六进制字面量解码，一次性写入 `/init.wosa`/`/wnet.wosa`/`/shell.wosa`/
+  `/wcfg.wosa`/`/wlog.wosa` 到 RAM disk 根目录。hex 的角色从"运行时解码"变为"开机种子数据"。
+- **运行时磁盘加载（纯文件系统）**：`app_launch(name)` → `app_load_file_from_fs()` →
+  `vfs_open("/name.wosa")` + `vfs_read` → 校验 magic → `fork()`（COW 用户页表）→
+  拷入 2MB 对齐物理区 → `mmu_map_user` 映射到 `0x40000000` → `enter_user` 切 ring3。
+  加载失败回退到 `hello_wosa` 硬编码兜底。
+- **ext2 容量**：一级间接块解锁单文件 268KB（12 直接 + 256 间接），完全覆盖当前所有用户应用大小。
 
 ---
 
@@ -550,3 +553,47 @@ serial0.fileName = "E:\project\os\serial-out.txt"
 | 网卡 | HAL pcie1000 | PCI 0x8086:e1000/e1000e |
 | 定时器 PIT | HAL bootx64 | 100Hz IRQ0 |
 | APIC（仅 BSP） | HAL smp | ACPI MADT + LAPIC + IOAPIC；从核 AP 未启动（trampoline 待补） |
+
+---
+
+## 对编译器的需求（WOS 内核开发侧）
+
+WOS 内核与用户态应用由自举编译器 `wlang_bootstrap` 的 `-native` / `-app` 后端产出。
+以下是当前编译 WOS 时对编译器的硬性要求与已知缺口，后续编译器改造须以此为准。
+
+### 一、硬性要求（必须满足）
+
+| 能力 | 用途 | 当前状态 |
+|------|------|----------|
+| `-native` 裸机后端 | 生成 flat 内核 `kernel.bin`（固定 VMA 0x100000） | ✅ 已实现 |
+| `-app` WOSA 后端 | 生成用户态单文件应用映像 `*.wosa` | ✅ 已实现 |
+| `@interrupt` / `@interrupt_err` 注解 | 中断处理函数自动生成 pusha/popa/iretq，带错误码异常跳过 8 字节 | ✅ 已实现 |
+| `@noReturn` 注解 | 标记 `kmain` 永不返回 | ✅ 已实现 |
+| `enter_user` / `iretq_ret` / `iretq_from` | ring3 切换原语（iretq 帧组装） | ✅ 已实现 |
+| `saved_reg(w64 slot)` | 从中断保存区读写用户态寄存器 | ✅ 已实现 |
+| `swap_ctx` / `context_to` | 任务上下文切换（固定布局 r15..rsp） | ✅ 已实现 |
+| `inb/inw/inl/outb/outw/outl` | x86 端口 IO 原语 | ✅ 已实现 |
+| `asm("...")` 内联汇编 | cli/lgdt/invlpg 等特权指令 | ✅ 已实现 |
+| `mmu_pmap_lookup/set` / `load_cr3` / `read_cr2/cr3` | 页表操作原语 | ✅ 已实现 |
+| 文本级 import 合并 | 31 个模块 import 合并为单一源码 | ✅ 已实现 |
+| 全局定长平行数组 | `w64 e2_block[4096*12]` 等编译期定长池 | ✅ 已实现 |
+
+### 二、已知缺口（编译测试重点）
+
+| 缺口 | 影响 | 建议 |
+|------|------|------|
+| **中断上下文调度** | `pf_handler`（`@interrupt_err`）内直接调 `task_exit` → `sched_schedule`，中断上下文做 context switch 可能不安全 | 编译测试时若发现双重故障/死锁，改为"先置 zombie，由时钟中断统一回收" |
+| **多组位图 mkfs** | `e2_mkfs` 当前只建组0位图（块0..68标记已用）。磁盘 >8MB 建组1时，mkfs 需补建组1元数据块（块69-134）并在组0位图标记 | 多组真实磁盘测试时补全 mkfs 多组初始化 |
+| **`/dev/hdN` 路径与 create** | `vfs_open` 的 `/dev/hdN` 前缀识别是字符串硬比较（不查根目录 `dev` 项），但 `vfs_create`/`vfs_unlink` 仍走 `vfs_root_sb` 根目录。RAM disk 根目录无 `dev` 目录时，写 `/dev/...` 会失败 | 后续把 mtab 前缀解析下沉到 `vfs_resolve_parent`，统一 open/create/unlink/stat |
+| **C++ 种子编译器不支持 `void` 返回类型** | `wlang_win.exe` 无法编译内核（`void` 函数体），只能用自举编译器 `wlang_bootstrap` | 自举编译器已支持，此为种子编译器限制，不影响 WOS |
+| **自举编译器 `src_w/parser.w` 缺失** | 环境曾缺 `src_w/frontend/parser.w` 导致 bootstrap 失败 | 已拆分到 `src_w/frontend/{lexer,emit,codegen_c,backend_elf,backend_pe,module_merge,parser}.w` |
+
+### 三、编译器改造优先级（按 WOS 需求）
+
+1. **原生后端接入 try/catch/chan/go/gc**：当前原生后端 grep 零命中这些特性的 codegen。
+   WOS 内核与用户态暂未使用，但用户态高层库后续若要用异常/GC，必须先补原生后端 codegen。
+2. **完整寄存器分配器**：当前 push/pop 保证安全但性能低，WOS 热路径（e1000 轮询、TCP 状态机）
+   可受益于线性扫描分配器。
+3. **完整 SSA 中间表示**：CSE / 全局值编号需要 IR 支撑，当前仅常数折叠 + 死代码消除。
+4. **SMP trampoline 生成**：自举编译器需能生成 SIPI+INIT 唤醒从核的 16 位汇编 trampoline，
+   当前仅 BSP 单核心运行。

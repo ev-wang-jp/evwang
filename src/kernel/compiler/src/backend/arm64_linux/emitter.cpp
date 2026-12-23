@@ -59,11 +59,13 @@ void A64Emitter::resolveRelocs() {
         uint32_t instOff = r.offset;
         if (instOff + 4 > sec.bytes.size()) continue;
 
+        uint64_t tgtVA = getLabelVA(r.target);
+        if (tgtVA == 0) continue;
+
         uint32_t inst = 0;
         for (int i = 0; i < 4; i++)
             inst |= ((uint32_t)sec.bytes[instOff + i]) << (i * 8);
 
-        uint64_t tgtVA = getLabelVA(r.target);
         uint64_t curVA = sec.va + instOff;
         int64_t delta = (int64_t)tgtVA - (int64_t)curVA + r.addend;
 
@@ -96,6 +98,18 @@ void A64Emitter::resolveRelocs() {
             for (int i = 0; i < 8; i++) sec.bytes[instOff + i] = (uint8_t)(absVal >> (i * 8));
             continue;
         }
+        case R_AARCH64_ADR_PREL_PG_HI21: {
+            int64_t page_delta = ((int64_t)tgtVA - (int64_t)curVA) >> 12;
+            uint32_t immlo = (uint32_t)(page_delta & 0x3);
+            uint32_t immhi = (uint32_t)((page_delta >> 2) & 0x7FFFF);
+            inst = (inst & ~((0x3u << 29) | (0x7FFFFu << 5))) | (immlo << 29) | (immhi << 5);
+            break;
+        }
+        case R_AARCH64_ADD_ABS_LO12_NC: {
+            uint32_t imm12 = (uint32_t)(tgtVA & 0xFFF);
+            inst = (inst & ~(0xFFFu << 10)) | (imm12 << 10);
+            break;
+        }
         }
         for (int i = 0; i < 4; i++)
             sec.bytes[instOff + i] = (uint8_t)(inst >> (i * 8));
@@ -112,6 +126,30 @@ void A64Emitter::addReloc(const std::string& target, uint8_t kind, int64_t adden
     relocs_.push_back(r);
 }
 
+void A64Emitter::put8(uint8_t b) {
+    curSec_->bytes.push_back(b);
+}
+
+std::vector<McReloc64> A64Emitter::unresolvedRelocs() const {
+    std::vector<McReloc64> out;
+    for (const auto& r : relocs_) {
+        if (getLabelVA(r.target) == 0) out.push_back(r);
+    }
+    return out;
+}
+
+std::vector<std::string> A64Emitter::externSymbols() const {
+    std::vector<std::string> out;
+    std::unordered_map<std::string, bool> seen;
+    for (const auto& r : relocs_) {
+        if (getLabelVA(r.target) == 0 && !seen[r.target]) {
+            seen[r.target] = true;
+            out.push_back(r.target);
+        }
+    }
+    return out;
+}
+
 void A64Emitter::put32(uint32_t w) {
     for (int i = 0; i < 4; i++) curSec_->bytes.push_back((uint8_t)(w >> (i * 8)));
 }
@@ -124,6 +162,19 @@ void A64Emitter::putBytes(const std::vector<uint8_t>& bs) {
 void A64Emitter::padNops(int n) { for (int i = 0; i < n; i++) put32(0xD503201Fu); }
 void A64Emitter::emitBytes(const std::string& s) {
     curSec_->bytes.insert(curSec_->bytes.end(), s.begin(), s.end());
+}
+
+void A64Emitter::emitLdxr(int ws, int xn) {
+    put32(0x885FC000u | ((xn & 0x1Fu) << 5) | (ws & 0x1Fu));
+}
+void A64Emitter::emitStxr(int ws, int wt, int xn) {
+    put32(0x88007C00u | ((ws & 0x1Fu) << 16) | ((xn & 0x1Fu) << 5) | (wt & 0x1Fu));
+}
+void A64Emitter::emitLdar(int ws, int xn) {
+    put32(0x88D58000u | ((xn & 0x1Fu) << 5) | (ws & 0x1Fu));
+}
+void A64Emitter::emitStlr(int wt, int xn) {
+    put32(0x88D48000u | ((xn & 0x1Fu) << 5) | (wt & 0x1Fu));
 }
 
 void A64Emitter::emitComment(const std::string&) {}
@@ -259,6 +310,16 @@ void A64Emitter::emitBge(const std::string& label){ addReloc(label, R_AARCH64_JU
 void A64Emitter::emitBle(const std::string& label){ addReloc(label, R_AARCH64_JUMP26); put32(0x54000063u); }
 void A64Emitter::emitBgt(const std::string& label){ addReloc(label, R_AARCH64_JUMP26); put32(0x54000077u); }
 
+void A64Emitter::emitAdrp(int xd, const std::string& label) {
+    addReloc(label, R_AARCH64_ADR_PREL_PG_HI21);
+    put32(0x90000000u | (uint32_t)(xd & 0x1F));
+}
+
+void A64Emitter::emitAddLo12(int xd, int xn, const std::string& label) {
+    addReloc(label, R_AARCH64_ADD_ABS_LO12_NC);
+    put32(0x91000000u | ((uint32_t)(xn & 0x1F) << 5) | (uint32_t)(xd & 0x1F));
+}
+
 static void write64(std::ofstream& f, uint64_t v) {
     f.write(reinterpret_cast<const char*>(&v), 8);
 }
@@ -274,18 +335,77 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
     if (!f) { errOut = "cannot open output file"; return false; }
 
     const auto& secs = emitter.sections();
-    uint64_t textVA = 0x400750;
-    uint64_t dataVA = 0x401000;
+    auto extSyms = emitter.externSymbols();
+    bool dynamic = !extSyms.empty();
 
-    std::vector<uint64_t> secOffsets(secs.size());
-    uint64_t hdrSize = 64;
-    uint64_t phdrSize = 56;
-    uint64_t shdrSize = 64;
-    uint64_t shstrSize = 0;
+    uint64_t textVA = 0x400000;
+    uint64_t dataVA = 0x410000;
+
+    std::string interpStr = "/lib/ld-linux-aarch64.so.1";
+
+    std::vector<uint8_t> interpBytes(interpStr.begin(), interpStr.end());
+    interpBytes.push_back(0);
+
+    std::vector<uint8_t> dynsymBytes;
+    std::vector<uint8_t> dynstrBytes;
+    std::vector<uint8_t> relaBytes;
+    std::vector<uint8_t> dynamicBytes;
+    uint32_t neededStrOff = 0;
+
+    std::vector<uint32_t> symNameOffs;
+    if (dynamic) {
+        dynstrBytes.push_back(0);
+        neededStrOff = (uint32_t)dynstrBytes.size();
+        const char* libName = "libc.so.6";
+        for (const char* p = libName; *p; p++) dynstrBytes.push_back((uint8_t)*p);
+        dynstrBytes.push_back(0);
+
+        for (const auto& sym : extSyms) {
+            symNameOffs.push_back((uint32_t)dynstrBytes.size());
+            for (char c : sym) dynstrBytes.push_back((uint8_t)c);
+            dynstrBytes.push_back(0);
+        }
+        for (size_t i = 0; i < extSyms.size(); i++) {
+            uint32_t st_name = symNameOffs[i];
+            uint8_t st_info = 0x12;
+            uint8_t st_other = 0;
+            uint16_t st_shndx = 0;
+            uint64_t st_value = 0;
+            uint64_t st_size = 0;
+            dynsymBytes.insert(dynsymBytes.end(), (uint8_t*)&st_name, (uint8_t*)&st_name + 4);
+            dynsymBytes.push_back(st_info);
+            dynsymBytes.push_back(st_other);
+            dynsymBytes.insert(dynsymBytes.end(), (uint8_t*)&st_shndx, (uint8_t*)&st_shndx + 2);
+            dynsymBytes.insert(dynsymBytes.end(), (uint8_t*)&st_value, (uint8_t*)&st_value + 8);
+            dynsymBytes.insert(dynsymBytes.end(), (uint8_t*)&st_size, (uint8_t*)&st_size + 8);
+        }
+
+        auto unresolved = emitter.unresolvedRelocs();
+        for (const auto& r : unresolved) {
+            uint64_t r_offset = secs[r.sectionIdx].va + r.offset;
+            uint32_t symIdx = 0;
+            for (size_t i = 0; i < extSyms.size(); i++) {
+                if (extSyms[i] == r.target) { symIdx = (uint32_t)(i + 1); break; }
+            }
+            uint32_t r_type = 28;
+            uint64_t r_info = ((uint64_t)symIdx << 32) | r_type;
+            int64_t r_addend = r.addend;
+            relaBytes.insert(relaBytes.end(), (uint8_t*)&r_offset, (uint8_t*)&r_offset + 8);
+            relaBytes.insert(relaBytes.end(), (uint8_t*)&r_info, (uint8_t*)&r_info + 8);
+            relaBytes.insert(relaBytes.end(), (uint8_t*)&r_addend, (uint8_t*)&r_addend + 8);
+        }
+    }
 
     std::vector<std::string> shNames;
-    for (const auto& s : secs) shNames.push_back(s.name);
     shNames.push_back("");
+    if (dynamic) shNames.push_back(".interp");
+    for (const auto& s : secs) shNames.push_back(s.name);
+    if (dynamic) {
+        shNames.push_back(".dynamic");
+        shNames.push_back(".dynsym");
+        shNames.push_back(".dynstr");
+        shNames.push_back(".rela.dyn");
+    }
     shNames.push_back(".shstrtab");
 
     std::vector<uint8_t> shstrtab;
@@ -294,20 +414,56 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
         shstrtab.push_back(0);
     }
 
-    uint64_t cur = hdrSize + phdrSize * 2;
-    uint64_t secFileOff = cur;
-    for (size_t i = 0; i < secs.size(); i++) {
-        secOffsets[i] = cur;
-        cur += secs[i].bytes.size();
-        uint64_t pad = (cur % 16);
-        if (pad) cur += 16 - pad;
+    int numPhdrs = dynamic ? 4 : 2;
+    uint64_t hdrSize = 64;
+    uint64_t phdrSize = 56;
+    uint64_t shdrSize = 64;
+
+    uint64_t cur = hdrSize + phdrSize * numPhdrs;
+
+    std::vector<uint64_t> secFileOffs;
+    auto alignUp = [](uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); };
+
+    if (dynamic) {
+        secFileOffs.push_back(cur);
+        cur += interpBytes.size();
+    }
+
+    for (const auto& s : secs) {
+        secFileOffs.push_back(cur);
+        cur += s.bytes.size();
+        cur = alignUp(cur, 16);
+    }
+
+    uint64_t dynOff = 0, dynsymOff = 0, dynstrOff = 0, relaOff = 0;
+    uint64_t dynVA = 0, dynsymVA = 0, dynstrVA = 0, relaVA = 0;
+    uint64_t dataFileStart = cur;
+    if (dynamic) {
+        cur = alignUp(cur, 8);
+        dynOff = cur;
+        cur += 9 * 16;
+        cur = alignUp(cur, 8);
+        dynsymOff = cur;
+        cur += dynsymBytes.size();
+        cur = alignUp(cur, 1);
+        dynstrOff = cur;
+        cur += dynstrBytes.size();
+        cur = alignUp(cur, 8);
+        relaOff = cur;
+        cur += relaBytes.size();
+
+        dynVA = dataVA + (dynOff - dataFileStart);
+        dynsymVA = dataVA + (dynsymOff - dataFileStart);
+        dynstrVA = dataVA + (dynstrOff - dataFileStart);
+        relaVA = dataVA + (relaOff - dataFileStart);
     }
 
     uint64_t shstrOff = cur;
-    uint64_t shstrRawOff = shstrOff;
     cur += shstrtab.size();
-
     uint64_t shdrOff = cur;
+
+    uint64_t textFileOff = dynamic ? secFileOffs[1] : secFileOffs[0];
+    uint64_t totalTextSize = secs[0].bytes.size();
 
     f.write("\x7f""ELF", 4);
     f.write("\x02", 1);
@@ -315,7 +471,7 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
     f.write("\x01", 1);
     f.write("\x00", 1);
     f.write("\x00", 8);
-    write16(f, 2);
+    write16(f, dynamic ? 3 : 2);
     write16(f, 183);
     write32(f, 1);
     write64(f, textVA);
@@ -324,17 +480,20 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
     write32(f, 0);
     write16(f, hdrSize);
     write16(f, phdrSize);
-    write16(f, 2);
+    write16(f, numPhdrs);
     write16(f, shdrSize);
-    write16(f, 3 + (int)secs.size());
-    write16(f, 3 + (int)secs.size() - 1);
+    write16(f, (uint16_t)shNames.size());
+    write16(f, (uint16_t)shNames.size() - 1);
 
-    uint64_t totalTextSize = secs[0].bytes.size();
-    uint64_t textFileOff = secOffsets[0];
-    for (size_t i = 1; i < secs.size(); i++) {
-        uint64_t start = secOffsets[i];
-        if (start > secOffsets[0] && (start - secOffsets[0]) > totalTextSize) break;
-        totalTextSize = start - secOffsets[0] + secs[i].bytes.size();
+    if (dynamic) {
+        write32(f, 3);
+        write32(f, 0);
+        write64(f, textVA);
+        write64(f, secFileOffs[0]);
+        write64(f, secFileOffs[0]);
+        write64(f, interpBytes.size());
+        write64(f, interpBytes.size());
+        write64(f, 1);
     }
 
     write32(f, 1);
@@ -346,25 +505,70 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
     write64(f, totalTextSize);
     write64(f, 0x10000);
 
+    uint64_t dataSize = 0;
+    for (size_t i = 1; i < secs.size(); i++) {
+        dataSize += secs[i].bytes.size();
+    }
+    if (dynamic) {
+        dataSize += 9 * 16 + dynsymBytes.size() + dynstrBytes.size() + relaBytes.size();
+    }
+
     write32(f, 1);
     write32(f, 6);
     write64(f, dataVA);
     write64(f, dataVA);
-    write64(f, secFileOff + totalTextSize);
-    uint64_t dataSize = 0;
-    for (size_t i = 1; i < secs.size(); i++) dataSize += secs[i].bytes.size();
+    write64(f, dataFileStart);
     write64(f, dataSize);
     write64(f, dataSize);
     write64(f, 0x10000);
 
-    f.seekp((std::streamoff)secOffsets[0]);
-    f.write(reinterpret_cast<const char*>(secs[0].bytes.data()), secs[0].bytes.size());
-    for (size_t i = 1; i < secs.size(); i++) {
-        f.seekp((std::streamoff)secOffsets[i]);
+    if (dynamic) {
+        write32(f, 2);
+        write32(f, 0x7);
+        write64(f, dynVA);
+        write64(f, dynOff);
+        write64(f, 9 * 16);
+        write64(f, 9 * 16);
+        write64(f, 8);
+    }
+
+    if (dynamic) {
+        f.seekp((std::streamoff)secFileOffs[0]);
+        f.write(reinterpret_cast<const char*>(interpBytes.data()), interpBytes.size());
+    }
+
+    size_t textSecStart = dynamic ? 1 : 0;
+    for (size_t i = 0; i < secs.size(); i++) {
+        f.seekp((std::streamoff)secFileOffs[textSecStart + i]);
         f.write(reinterpret_cast<const char*>(secs[i].bytes.data()), secs[i].bytes.size());
     }
 
-    f.seekp((std::streamoff)shstrRawOff);
+    if (dynamic) {
+        auto writeDyn = [&](uint64_t tag, uint64_t val) {
+            dynamicBytes.insert(dynamicBytes.end(), (uint8_t*)&tag, (uint8_t*)&tag + 8);
+            dynamicBytes.insert(dynamicBytes.end(), (uint8_t*)&val, (uint8_t*)&val + 8);
+        };
+        writeDyn(1, neededStrOff);
+        writeDyn(5, dynstrVA);
+        writeDyn(10, dynstrBytes.size());
+        writeDyn(6, dynsymVA);
+        writeDyn(11, 24);
+        writeDyn(7, relaVA);
+        writeDyn(8, relaBytes.size());
+        writeDyn(9, 24);
+        writeDyn(0, 0);
+
+        f.seekp((std::streamoff)dynOff);
+        f.write(reinterpret_cast<const char*>(dynamicBytes.data()), dynamicBytes.size());
+        f.seekp((std::streamoff)dynsymOff);
+        f.write(reinterpret_cast<const char*>(dynsymBytes.data()), dynsymBytes.size());
+        f.seekp((std::streamoff)dynstrOff);
+        f.write(reinterpret_cast<const char*>(dynstrBytes.data()), dynstrBytes.size());
+        f.seekp((std::streamoff)relaOff);
+        f.write(reinterpret_cast<const char*>(relaBytes.data()), relaBytes.size());
+    }
+
+    f.seekp((std::streamoff)shstrOff);
     f.write(reinterpret_cast<const char*>(shstrtab.data()), shstrtab.size());
 
     f.seekp((std::streamoff)shdrOff);
@@ -381,20 +585,33 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
         uint64_t size = 0;
         uint32_t link = 0;
         uint32_t info = 0;
-        uint64_t addralign = 0;
+        uint64_t addralign = 1;
         uint64_t entsize = 0;
+
+        int dynIdx = dynamic ? 1 : 0;
+        int baseOff = dynIdx;
 
         if (i == 0) {
             type = 0;
-        } else if (i < secs.size() + 1) {
-            size_t secIdx = i - 1;
-            offset = secOffsets[secIdx];
+        } else if (dynamic && i == 1) {
+            type = 3; flags = 2; addr = textVA; offset = secFileOffs[0]; size = interpBytes.size(); addralign = 1;
+        } else if (i >= baseOff + 1 && i < baseOff + 1 + (int)secs.size()) {
+            size_t secIdx = i - baseOff - 1;
+            offset = secFileOffs[baseOff + secIdx];
             size = secs[secIdx].bytes.size();
             addralign = secs[secIdx].align;
             if (secIdx == 0) { type = 1; flags = 6; addr = textVA; }
-            else { type = 1; flags = 3; addr = dataVA; dataVA += (size + 0xFFF) & ~0xFFFULL; }
+            else { type = 1; flags = 3; addr = dataVA; }
+        } else if (dynamic && i == baseOff + 1 + secs.size()) {
+            type = 2; flags = 3; addr = dynVA; offset = dynOff; size = dynamicBytes.size(); entsize = 16; link = baseOff + 1 + (int)secs.size() + 2;
+        } else if (dynamic && i == baseOff + 1 + secs.size() + 1) {
+            type = 11; flags = 3; addr = dynsymVA; offset = dynsymOff; size = dynsymBytes.size(); entsize = 24; link = baseOff + 1 + (int)secs.size() + 2;
+        } else if (dynamic && i == baseOff + 1 + secs.size() + 2) {
+            type = 3; flags = 0; addr = dynstrVA; offset = dynstrOff; size = dynstrBytes.size();
+        } else if (dynamic && i == baseOff + 1 + secs.size() + 3) {
+            type = 4; flags = 0; addr = relaVA; offset = relaOff; size = relaBytes.size(); entsize = 24; link = baseOff + 1 + (int)secs.size() + 1;
         } else {
-            offset = shstrRawOff;
+            offset = shstrOff;
             size = shstrtab.size();
             addralign = 1;
             type = 3;
