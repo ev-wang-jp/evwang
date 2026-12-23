@@ -68,6 +68,10 @@ src/
   下沉到 C shim，W 层不感知平台）。命令集对标 CDB（bp/u/r/db/g/t/k/x 全套 40+ 命令）。
   W 层逻辑已闭环，待 shim 实现后即可编译运行。
 
+- **kernel/wit**：纯 W 实现的分布式版本控制系统，对象格式与 git 兼容（SHA1 内容寻址
+  + zlib 压缩对象），远程互操作走 HTTP smart protocol。当前本地闭环（init/add/commit/log/
+  diff/status/branch/checkout）已完成，clone/push 待补。
+
 ## 构建与部署（script/）
 
 全部脚本平铺于 `script/`，每项目一个编译脚本，主服务另配一个安装脚本
@@ -83,7 +87,9 @@ output/
 │   └── factory-com/         工厂通讯（h5/ 管理端静态页 + app/ 安卓客户端资源包）
 └── kernel/
     ├── assemble/wlang(.exe) W 编译器
-    └── os/kernel.bin           WOS 内核映像
+    ├── os/kernel.bin           WOS 内核映像
+    ├── wdb/wdb.exe             W 调试器
+    └── wit/wit.exe             W 版 git
 ```
 
 | 脚本 | 用途 | 最终产物 |
@@ -99,6 +105,8 @@ output/
 | `front_leadapp_build.sh` | 获客 Agent 打包（Python 应用：源码 + 模板 + 静态） | `output/frontend/leadapp/` |
 | `kernel_assemble_build.sh` | W 编译器自举构建（自动检测 Linux/Windows 分派内层脚本） | `output/kernel/compiler/wlang(.exe)` |
 | `kernel_os_build.sh` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
+| `kernel_wdb_build.ps1` | W 调试器编译 | `output/kernel/wdb/wdb.exe` |
+| `kernel_wit_build.ps1` | W 版 git 编译 | `output/kernel/wit/wit.exe` |
 | `config.example.conf` | 后端配置模板（安装时 sed 生成） | — |
 
 单根目录部署（默认 `/home/user/data`），二进制/前端/配置与
@@ -146,8 +154,5 @@ sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 | [frontend-leadapp.md](frontend-leadapp.md) | 获客查询 Agent | 技术栈 / 爬虫实现 / 流程 / 本地运行 |
 | [kernel-assemble.md](kernel-assemble.md) | W 编译器 | 自举构建 / 语言规范 / 裸机能力 |
 | [kernel-os.md](kernel-os.md) | WOS 内核 | 模块分层 / 启动流程 / 兼容度 |
-<<<<<<< HEAD
-| [kernel-wit.md](kernel-wit.md) | wit 版本控制 | 命令 / 对象格式 / git 互操作 / 对 W 语言的需求 |
-=======
 | [kernel-wdb.md](kernel-wdb.md) | W 调试器 | 架构分层 / 40+ CDB 命令 / 跨平台抽象 / 编译器需求 |
->>>>>>> e21a110ea8ab6a951857457354ec82b63a515144e86e3bcfb6a1a8ea4eac7192
+| [kernel-wit.md](kernel-wit.md) | wit 版本控制 | 命令 / 对象格式 / git 互操作 / 对 W 语言的需求 |
