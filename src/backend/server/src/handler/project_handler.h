@@ -23,6 +23,10 @@ public:
     static http::Response pmRemove(const http::Request& req, Guard* g);
     static http::Response pmAddMember(const http::Request& req, Guard* g);
     static http::Response pmRemoveMember(const http::Request& req, Guard* g);
+
+    // 项目附件：上传主页 MD 文档 / 安装包（落盘到静态托管目录，自营项目页直接暴露）
+    static http::Response pmUploadDoc(const http::Request& req, Guard* g);
+    static http::Response pmUploadPkg(const http::Request& req, Guard* g);
 };
 
 }  // namespace evwang

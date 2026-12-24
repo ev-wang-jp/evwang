@@ -20,6 +20,15 @@
           </el-button>
           <span v-else class="no-file">{{ $t('selfApp.noFile') }}</span>
         </div>
+
+        <div v-if="docText" class="doc-section">
+          <div class="doc-title">项目说明</div>
+          <pre class="doc-body">{{ docText }}</pre>
+        </div>
+        <div v-else-if="app.doc_path" class="doc-section">
+          <div class="doc-title">项目说明</div>
+          <pre class="doc-body">文档加载中…</pre>
+        </div>
       </template>
     </main>
 
@@ -33,13 +42,19 @@ import { listSelfApps } from '../api'
 export default {
   name: 'SelfAppDetail',
   data() {
-    return { app: null, loading: true }
+    return { app: null, loading: true, docText: '' }
   },
   async created() {
     try {
       const list = await listSelfApps()
       const found = (list || []).find((a) => a.slug === this.$route.params.slug) || null
       this.app = found ? { ...found, latestPath: found.path || '' } : null
+      if (this.app && this.app.doc_path) {
+        try {
+          const resp = await fetch(this.app.doc_path)
+          this.docText = resp.ok ? await resp.text() : ''
+        } catch (e) { this.docText = '' }
+      }
     } catch (e) {
       this.app = null
     }
@@ -94,6 +109,15 @@ export default {
 
 .download-row { margin-top: 24px; }
 .no-file { color: #64748b; font-size: 14px; }
+
+.doc-section { margin-top: 32px; }
+.doc-title { font-size: 16px; font-weight: 700; color: #e2e8f0; margin-bottom: 12px; letter-spacing: 1px; }
+.doc-body {
+  background: rgba(11, 16, 32, 0.6); border: 1px solid rgba(96, 165, 250, 0.18);
+  border-radius: 12px; padding: 18px 20px; font-size: 13.5px; line-height: 1.8;
+  color: #c7d6f0; white-space: pre-wrap; word-break: break-word;
+  font-family: Consolas, 'Courier New', monospace; overflow: auto;
+}
 
 .statusbar {
   height: 34px; line-height: 34px; text-align: center;

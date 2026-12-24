@@ -93,8 +93,8 @@
         </el-form-item>
         <el-form-item label="职级">
           <el-select v-model="lvl" :disabled="lvlAff === 'external'" style="width:160px">
-            <el-option :value="6" label="6 董事长"></el-option>
-            <el-option :value="5" label="5 CEO/CTO"></el-option>
+            <el-option :value="6" label="6 顶级管理者"></el-option>
+            <el-option :value="5" label="5 管理者"></el-option>
             <el-option :value="4" label="4 部门经理"></el-option>
             <el-option :value="3" label="3 组长"></el-option>
             <el-option :value="2" label="2 员工"></el-option>
@@ -128,10 +128,11 @@
           <div style="font-size:12px;color:#909399;margin-left:8px">内部账号创建后需上级审核通过方可登录</div>
         </el-form-item>
         <el-form-item label="手机号"><el-input v-model="nc.phone" placeholder="必填" /></el-form-item>
+        <el-form-item label="邮箱"><el-input v-model="nc.email" placeholder="选填" /></el-form-item>
         <el-form-item label="职级">
           <el-select v-model="nc.main_level" :disabled="nc.affiliation === 'external'" style="width:130px">
-            <el-option :value="6" label="6 董事长"></el-option>
-            <el-option :value="5" label="5 CEO/CTO"></el-option>
+            <el-option :value="6" label="6 顶级管理者"></el-option>
+            <el-option :value="5" label="5 管理者"></el-option>
             <el-option :value="4" label="4 部门经理"></el-option>
             <el-option :value="3" label="3 组长"></el-option>
             <el-option :value="2" label="2 员工"></el-option>
@@ -214,7 +215,7 @@ export default {
     },
     clampLevel(l) { return Math.max(0, Math.min(6, l || 0)) },
     levelLabel(l) {
-      return { 0: '外部人员', 1: '实习生', 2: '员工', 3: '组长', 4: '部门经理', 5: 'CEO/CTO', 6: '董事长' }[l] || '未知'
+      return { 0: '外部人员', 1: '实习生', 2: '员工', 3: '组长', 4: '部门经理', 5: '管理者', 6: '顶级管理者' }[l] || '未知'
     },
     levelType(l) {
       if (l >= 6) return 'danger'
@@ -260,7 +261,7 @@ export default {
       ElMessage.success('已调整'); this.showLevel = false; this.load()
     },
     openCreate() {
-      this.nc = { affiliation: 'internal', main_level: 2, sub_rank: 1, phone: '' }
+      this.nc = { affiliation: 'internal', main_level: 2, sub_rank: 1, phone: '', email: '' }
       this.showCreate = true
     },
     async doCreate() {

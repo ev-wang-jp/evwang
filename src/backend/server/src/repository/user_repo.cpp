@@ -59,6 +59,16 @@ std::optional<UserRecord> UserRepo::findByPhone(const std::string& phone) {
     return rowToUser(rows[0]);
 }
 
+std::optional<UserRecord> UserRepo::findByDisplay(const std::string& display_name) {
+    std::vector<db::Row> rows;
+    std::string sql =
+        "SELECT id,account,display_name,password_hash,email,phone,"
+        "global_role,affiliation,main_level,sub_rank,points,appointed_by,status,created_at,updated_at,avatar FROM users "
+        "WHERE display_name='" + db::escape(conn_.raw(), display_name) + "' LIMIT 1";
+    if (!conn_.query(sql, rows) || rows.empty()) return std::nullopt;
+    return rowToUser(rows[0]);
+}
+
 int64_t UserRepo::create(const UserRecord& u) {
     std::string sql =
         "INSERT INTO users (account,display_name,password_hash,email,phone,"
@@ -112,11 +122,11 @@ bool UserRepo::setPassword(int64_t id, const std::string& hash) {
     return conn_.exec(sql) >= 0;
 }
 
-bool UserRepo::updateProfile(int64_t id, const std::string& account,
-                             const std::string& display_name) {
-    std::string sql = "UPDATE users SET account='" +
-                      db::escape(conn_.raw(), account) + "',display_name='" +
-                      db::escape(conn_.raw(), display_name) + "' WHERE id=" +
+bool UserRepo::updateProfile(int64_t id, const std::string& display_name,
+                             const std::string& phone) {
+    std::string sql = "UPDATE users SET display_name='" +
+                      db::escape(conn_.raw(), display_name) + "',phone='" +
+                      db::escape(conn_.raw(), phone) + "' WHERE id=" +
                       std::to_string(id);
     return conn_.exec(sql) >= 0;
 }

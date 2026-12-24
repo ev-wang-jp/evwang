@@ -72,7 +72,7 @@
 <script>
 import { Message, MagicStick, Check } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { http } from '../api/http'
+import http from '../api/http'
 
 export default {
   name: 'PermissionConfig',
@@ -102,7 +102,7 @@ export default {
   methods: {
     async loadConfig() {
       try {
-        const { data } = await http.get('/api/v1/admin/config')
+        const { data } = await http.get('/admin/config')
         if (data.code === 0) {
           const items = data.data.items || []
           const map = {}
@@ -159,7 +159,7 @@ export default {
       }
     },
     async saveOne(key, value) {
-      await http.put('/api/v1/admin/config', { key, value })
+      await http.put('/admin/config', { key, value })
     }
   }
 }

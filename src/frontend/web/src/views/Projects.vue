@@ -7,7 +7,7 @@
 
     <div v-loading="loading" class="proj-grid">
       <el-empty v-if="!loading && projects.length === 0" description="暂无项目" :image-size="90" />
-      <div v-for="p in projects" :key="p.id" class="proj-card">
+      <div v-for="p in projects" :key="p.id" class="proj-card" @click="openDetail(p)">
         <div class="proj-head">
           <div class="proj-title">
             <div class="proj-name">{{ p.name }}</div>
@@ -25,9 +25,9 @@
           <span class="member-count"><el-icon><User /></el-icon>{{ (p.members || []).length }} 人</span>
           <div class="proj-actions">
             <template v-if="canManage">
-              <el-button link type="primary" @click="openMembers(p)">{{ $t('projects.manageMembers') }}</el-button>
-              <el-button link type="primary" @click="openEdit(p)">{{ $t('projects.edit') }}</el-button>
-              <el-button link type="danger" @click="removeProject(p)">{{ $t('projects.delete') }}</el-button>
+              <el-button link type="primary" @click.stop="openMembers(p)">{{ $t('projects.manageMembers') }}</el-button>
+              <el-button link type="primary" @click.stop="openEdit(p)">{{ $t('projects.edit') }}</el-button>
+              <el-button link type="danger" @click.stop="removeProject(p)">{{ $t('projects.delete') }}</el-button>
             </template>
           </div>
         </div>
@@ -88,11 +88,49 @@
         </div>
       </template>
     </el-dialog>
+    <!-- 项目详情：主页 MD 文档 + 安装包 -->
+    <el-dialog v-model="detailDialog" :title="curDetail ? curDetail.name : '项目详情'" width="720px" top="6vh">
+      <template v-if="curDetail">
+        <div class="detail-meta">
+          <el-tag size="small" :type="importanceType(curDetail.importance)" effect="plain">
+            {{ importanceLabel(curDetail.importance) }}
+          </el-tag>
+          <span v-if="curDetail.version" class="proj-ver">v{{ curDetail.version }}</span>
+          <span class="detail-time">更新于 {{ fmtTime(curDetail.updated_at || curDetail.created_at) }}</span>
+        </div>
+        <div class="detail-desc">{{ curDetail.desc || '暂无介绍' }}</div>
+
+        <el-divider>主页文档（Markdown）</el-divider>
+        <div class="upload-row">
+          <el-button size="small" type="primary" plain :loading="docUploading" @click="pickDoc">
+            {{ docText ? '重新上传文档' : '上传 MD 文档' }}
+          </el-button>
+          <span class="upload-tip">该文档将展示在「自营项目」详情页</span>
+          <input ref="docInput" type="file" accept=".md,.markdown,.txt" style="display:none" @change="onDocPicked" />
+        </div>
+        <div v-if="docLoading" class="doc-preview">加载中…</div>
+        <div v-else-if="docText" class="doc-preview"><pre>{{ docText }}</pre></div>
+        <div v-else class="doc-preview doc-empty">尚未上传文档</div>
+
+        <el-divider>安装包</el-divider>
+        <div class="upload-row">
+          <el-button size="small" type="primary" plain :loading="pkgUploading" @click="pickPkg">
+            {{ curDetail.pkg_path ? '重新上传安装包' : '上传安装包' }}
+          </el-button>
+          <el-button v-if="curDetail.pkg_path" size="small" @click="downloadFile(curDetail.pkg_path)">
+            下载
+          </el-button>
+          <span v-if="curDetail.pkg_path" class="upload-tip">{{ curDetail.pkg_path.split('/').pop() }}</span>
+          <span v-else class="upload-tip">先在「编辑」中填写版本号，再上传 .tar.gz</span>
+          <input ref="pkgInput" type="file" accept=".tar.gz,.tgz,.zip" style="display:none" @change="onPkgPicked" />
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script>
-import { listProjects, createProject, updateProject, deleteProject, addProjectMember, removeProjectMember, listUsers } from '../api'
+import { listProjects, createProject, updateProject, deleteProject, addProjectMember, removeProjectMember, listUsers, uploadProjectDoc, uploadProjectPkg } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { User } from '@element-plus/icons-vue'
 import { useAuthStore } from '../store/auth'
@@ -113,7 +151,13 @@ export default {
       createMembers: [],
       users: [],
       usersLoading: false,
-      form: { id: 0, name: '', importance: 2, version: '', desc: '' }
+      form: { id: 0, name: '', importance: 2, version: '', desc: '' },
+      detailDialog: false,
+      curDetail: null,
+      docText: '',
+      docLoading: false,
+      docUploading: false,
+      pkgUploading: false
     }
   },
   computed: {
@@ -222,6 +266,61 @@ export default {
         ElMessage.success(this.$t('projects.msgMemberRemoved'))
         this.load()
       } catch (e) {}
+    },
+    async openDetail(row) {
+      this.curDetail = row
+      this.docText = ''
+      this.docLoading = !!row.doc_path
+      this.detailDialog = true
+      if (row.doc_path) {
+        try {
+          const resp = await fetch(row.doc_path)
+          this.docText = resp.ok ? await resp.text() : ''
+        } catch (e) { this.docText = '' }
+        this.docLoading = false
+      }
+    },
+    pickDoc() { this.$refs.docInput && this.$refs.docInput.click() },
+    async onDocPicked(e) {
+      const f = e.target.files && e.target.files[0]
+      e.target.value = ''
+      if (!f || !this.curDetail) return
+      this.docUploading = true
+      try {
+        await uploadProjectDoc(this.curDetail.id, f)
+        ElMessage.success('文档已上传')
+        await this.load()
+        const fresh = this.projects.find((x) => x.id === this.curDetail.id)
+        if (fresh) this.curDetail = fresh
+        this.docLoading = true
+        const resp = await fetch(this.curDetail.doc_path)
+        this.docText = resp.ok ? await resp.text() : ''
+        this.docLoading = false
+      } catch (err) {
+        ElMessage.error('上传失败')
+      } finally { this.docUploading = false }
+    },
+    pickPkg() { this.$refs.pkgInput && this.$refs.pkgInput.click() },
+    async onPkgPicked(e) {
+      const f = e.target.files && e.target.files[0]
+      e.target.value = ''
+      if (!f || !this.curDetail) return
+      this.pkgUploading = true
+      try {
+        await uploadProjectPkg(this.curDetail.id, f)
+        ElMessage.success('安装包已上传')
+        await this.load()
+        const fresh = this.projects.find((x) => x.id === this.curDetail.id)
+        if (fresh) this.curDetail = fresh
+      } catch (err) {
+        ElMessage.error('上传失败，请确认已填写版本号')
+      } finally { this.pkgUploading = false }
+    },
+    downloadFile(path) {
+      const a = document.createElement('a')
+      a.href = path
+      a.download = path.split('/').pop() || path
+      a.click()
     }
   }
 }
@@ -284,4 +383,16 @@ export default {
 .member-add { display: flex; gap: 8px; align-items: center; }
 .add-btn { flex-shrink: 0; }
 .none { color: var(--tech-muted); font-size: 13px; padding: 8px 0; }
+
+.detail-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.detail-time { font-size: 12px; color: var(--tech-muted); }
+.detail-desc { font-size: 13.5px; color: var(--tech-muted); line-height: 1.7; }
+.upload-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0 8px; }
+.upload-tip { font-size: 12px; color: var(--tech-muted); }
+.doc-preview {
+  background: rgba(0,0,0,.3); border: 1px solid var(--tech-border); border-radius: 10px;
+  padding: 14px; max-height: 300px; overflow: auto; font-size: 13px; line-height: 1.7;
+}
+.doc-preview pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: Consolas, 'Courier New', monospace; color: #c9d6f0; }
+.doc-empty { color: var(--tech-muted); font-size: 13px; text-align: center; padding: 26px 0; }
 </style>

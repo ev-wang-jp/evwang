@@ -36,6 +36,8 @@ public:
     std::optional<UserRecord> findById(int64_t id);
     // 按手机号查找；不存在返回 nullopt（短信验证码登录用）
     std::optional<UserRecord> findByPhone(const std::string& phone);
+    // 按显示名查找；不存在返回 nullopt（保证名字系统内唯一）
+    std::optional<UserRecord> findByDisplay(const std::string& display_name);
     // 创建用户；返回新 id，失败返回 -1
     int64_t create(const UserRecord& u);
     // 更新用户字段（不改密码哈希时传空串表不更新密码）
@@ -44,9 +46,9 @@ public:
                 const std::string& affiliation, int main_level, int sub_rank,
                 int64_t appointed_by, const std::string& status);
     bool setPassword(int64_t id, const std::string& hash);
-    // 自助资料维护：修改用户名/显示名（不含密码、职级等敏感字段）
-    bool updateProfile(int64_t id, const std::string& account,
-                       const std::string& display_name);
+    // 自助资料维护：修改显示名/手机号（account 保留不变）
+    bool updateProfile(int64_t id, const std::string& display_name,
+                       const std::string& phone);
     bool setStatus(int64_t id, const std::string& status);
     // 更新头像文件名（空串表示清除头像）
     bool setAvatar(int64_t id, const std::string& filename);

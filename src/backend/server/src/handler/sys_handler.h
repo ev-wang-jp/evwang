@@ -26,6 +26,9 @@ public:
     static http::Response stop(const http::Request& req, Guard* g);
     static http::Response remove(const http::Request& req, Guard* g);
     static http::Response systemServices(const http::Request& req, Guard* g);
+    static http::Response replace(const http::Request& req, Guard* g);
+    // main_server 启动时自动拉起所有已批准的守护进程（服务器重启后自动恢复）
+    static void bootRecovery(db::Conn& conn, const Config& cfg);
 };
 
 }  // namespace evwang

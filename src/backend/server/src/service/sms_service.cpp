@@ -17,6 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "db/engine.h"
 #include "net/http_client.h"
 #include "util/log.h"
 
@@ -116,6 +117,34 @@ std::string templateFor(const std::string& scene) {
     return "";
 }
 
+// 从 app_config 表读取某个 key 的值
+std::string dbGetConfig(const std::string& key) {
+    auto& eng = db::Engine::instance();
+    std::vector<std::vector<std::string>> rows;
+    eng.query("SELECT config_value FROM app_config WHERE config_key='"
+              + key + "' LIMIT 1", rows);
+    if (rows.empty()) return "";
+    return rows[0].empty() ? "" : rows[0][0];
+}
+
+// 从 app_config 表实时拉取管理员在后台保存的短信配置
+// 覆盖启动时的 config.conf 默认值，保证管理员保存后立即生效
+void reloadConfigFromDb() {
+    std::string ak = dbGetConfig("sms_access_key_id");
+    std::string sk = dbGetConfig("sms_access_key_secret");
+    std::string sign = dbGetConfig("sms_sign_name");
+    std::string ep = dbGetConfig("sms_endpoint");
+
+    if (!ak.empty()) g_cfg.access_key_id = ak;
+    if (!sk.empty()) g_cfg.access_key_secret = sk;
+    if (!sign.empty()) g_cfg.sign_name = sign;
+    if (!ep.empty()) g_cfg.endpoint = ep;
+    // 只要 AK/SK 非空就启用真实发送
+    if (!g_cfg.access_key_id.empty() && !g_cfg.access_key_secret.empty()) {
+        g_cfg.enabled = true;
+    }
+}
+
 // 阿里云 RPC 签名 v1.0 的 percentEncode 规则（RFC 3986，保留 -_.~）
 std::string percentEncode(const std::string& s) {
     static const char* hex = "0123456789ABCDEF";
@@ -190,6 +219,9 @@ bool SmsService::send(const std::string& phone, const std::string& scene,
     mockCode.clear();
     reason.clear();
     if (phone.empty()) return false;
+
+    // 每次发验证码前，从 app_config 表实时拉取管理员保存的最新短信配置
+    reloadConfigFromDb();
 
     const std::string key = cacheKey(phone, scene);
     {

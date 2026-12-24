@@ -14,13 +14,12 @@
       <div v-else-if="!items.length" class="empty">{{ $t('third.empty') }}</div>
       <div v-else class="grid">
         <div
-          v-for="(s, i) in items"
+          v-for="s in items"
           :key="s.id"
           class="block"
           :class="{ 'block-dim': !s.enabled }"
           @click="onEnter(s)"
         >
-          <span class="block-num">{{ i + 1 }}</span>
           <div class="block-info">
             <div class="block-name">{{ s.name }}</div>
             <div v-if="s.description" class="block-desc">{{ s.description }}</div>
@@ -135,12 +134,6 @@ export default {
   transform: translateY(-3px);
   border-color: rgba(96, 165, 250, 0.65);
   box-shadow: 0 8px 30px rgba(59, 130, 246, 0.2);
-}
-.block-num {
-  flex: 0 0 36px; height: 36px; border-radius: 10px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 17px; font-weight: 800; color: #0a0e17;
-  background: linear-gradient(135deg, #60a5fa, #22d3ee);
 }
 .block-info { flex: 1; min-width: 0; }
 .block-name { font-size: 17px; font-weight: 700; color: #f1f5f9; }

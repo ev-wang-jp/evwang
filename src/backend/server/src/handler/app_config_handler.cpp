@@ -185,12 +185,7 @@ void AppConfigHandler::registerRoutes(http::Router& router, Guard* guard) {
 
 http::Response AppConfigHandler::internalGet(const http::Request& req) {
     // 内部接口：子服务拉 Key（无需鉴权，仅内网 127.0.0.1 可访问）
-    // 简单 IP 白名单校验
-    std::string remote = req.remote_addr;
-    if (remote != "127.0.0.1" && remote != "::1" && !remote.empty()) {
-        // 允许内网调用（生产环境）
-        // 这里简化处理：开发环境允许所有，生产环境通过 nginx 限制
-    }
+    // 生产环境通过 nginx 限制仅内网调用
 
     std::string key = req.queryValue("key");
     if (key.empty()) {

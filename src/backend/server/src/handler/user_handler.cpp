@@ -161,26 +161,27 @@ http::Response UserHandler::updateProfile(const http::Request& req, Guard* g) {
     } catch (...) {
         return guardErr(400, 400, "invalid json");
     }
-    std::string account = str::trim(body.value("account", ""));
     std::string display = str::trim(body.value("display_name", ""));
+    std::string phone = str::trim(body.value("phone", ""));
 
     UserRepo users(*g->conn());
     auto me = users.findById(actor.uid);
     if (!me) return guardErr(404, 404, "user not found");
 
-    std::string newAccount = account.empty() ? me->account : account;
     std::string newDisplay = display.empty() ? me->display_name : display;
-    if (newAccount.empty() || newAccount.size() > 32)
-        return guardErr(400, 400, "invalid account");
+    std::string newPhone = phone.empty() ? me->phone : phone;
     if (newDisplay.empty() || newDisplay.size() > 64)
         return guardErr(400, 400, "invalid display name");
+    if (newPhone.size() > 20)
+        return guardErr(400, 400, "invalid phone");
 
-    if (newAccount != me->account) {
-        auto exist = users.findByAccount(newAccount);
-        if (exist && exist->id != me->id)
-            return guardErr(409, 409, "account exists");
+    // 名字系统内唯一：改名时若与他人重名则拒绝
+    if (newDisplay != me->display_name) {
+        auto dup = users.findByDisplay(newDisplay);
+        if (dup && dup->id != me->id)
+            return guardErr(409, 409, "display name already exists");
     }
-    if (!users.updateProfile(actor.uid, newAccount, newDisplay))
+    if (!users.updateProfile(actor.uid, newDisplay, newPhone))
         return guardErr(500, 500, "update failed");
 
     json j; j["code"] = 0; j["message"] = "ok"; j["data"] = nullptr;
@@ -416,7 +417,7 @@ http::Response UserHandler::createByAdmin(const http::Request& req, Guard* g) {
     u.display_name = display;
     u.phone = phone;
     u.password_hash = auth::hashPassword(password);
-    u.email = "";
+    u.email = str::trim(body.value("email", ""));
     u.global_role = "normal";
     // 超管任命 6 级（董事长）时，账号即为超级管理员
     if (g->canAppoint(actor, 6) && targetLevel >= 6 &&

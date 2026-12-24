@@ -218,6 +218,48 @@ int run(const std::string& configPath) {
             "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
             "PRIMARY KEY (squad_id,user_id)) ENGINE=InnoDB",
             "squad_members", "squad_members");
+        // 站内信/邮件表：folder 0=收件箱 1=发件箱 2=已删除 3=草稿
+        ensureTable(
+            "CREATE TABLE mails (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
+            "from_user VARCHAR(64) NOT NULL DEFAULT '',to_user VARCHAR(64) NOT NULL DEFAULT '',"
+            "subject VARCHAR(255) NOT NULL DEFAULT '',body TEXT,"
+            "folder TINYINT NOT NULL DEFAULT 0,state VARCHAR(16) NOT NULL DEFAULT 'inbox',"
+            "is_read TINYINT NOT NULL DEFAULT 0,"
+            "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "KEY idx_mail_to (to_user,folder,is_read),"
+            "KEY idx_mail_from (from_user,folder)) ENGINE=InnoDB",
+            "mails", "mails");
+        ensureTable(
+            "CREATE TABLE firewall_ports (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
+            "port INT NOT NULL,name VARCHAR(128) NOT NULL DEFAULT '',"
+            "description VARCHAR(512) DEFAULT '',enabled TINYINT NOT NULL DEFAULT 1,"
+            "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "UNIQUE KEY uk_port (port)) ENGINE=InnoDB",
+            "firewall_ports", "firewall_ports");
+        ensureTable(
+            "CREATE TABLE contact_messages (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
+            "name VARCHAR(128) NOT NULL DEFAULT '',contact VARCHAR(255) NOT NULL DEFAULT '',"
+            "subject VARCHAR(255) DEFAULT '',content TEXT NOT NULL,"
+            "status VARCHAR(16) NOT NULL DEFAULT 'new',"
+            "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)) ENGINE=InnoDB",
+            "contact_messages", "contact_messages");
+        ensureTable(
+            "CREATE TABLE service_logs (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
+            "service_id BIGINT UNSIGNED NOT NULL,actor_id BIGINT UNSIGNED NOT NULL,"
+            "action VARCHAR(64) NOT NULL,detail TEXT,"
+            "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "KEY idx_sl_svc (service_id)) ENGINE=InnoDB",
+            "service_logs", "service_logs");
+        ensureTable(
+            "CREATE TABLE system_services (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
+            "name VARCHAR(128) NOT NULL UNIQUE,description VARCHAR(1024) DEFAULT '',"
+            "file_name VARCHAR(255) NOT NULL,file_key VARCHAR(255) NOT NULL,"
+            "exec_cmd VARCHAR(1024) NOT NULL,uploader_id BIGINT UNSIGNED NOT NULL,"
+            "approver_id BIGINT UNSIGNED DEFAULT NULL,status VARCHAR(16) NOT NULL DEFAULT 'pending',"
+            "run_pid BIGINT NOT NULL DEFAULT 0,"
+            "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "approved_at DATETIME(3) DEFAULT NULL) ENGINE=InnoDB",
+            "system_services", "system_services");
     }
 
     // 首次启动 bootstrap 超管（董事长）
@@ -227,7 +269,7 @@ int run(const std::string& configPath) {
         log::info("bootstrap: admin not found, creating");
         UserRecord u;
         u.account = "admin";
-        u.display_name = "董事长";
+        u.display_name = "顶级管理者";
         u.password_hash = auth::hashPassword(cfg.admin_password);
         u.email = "admin@" + cfg.domain;
         u.phone = "15703508497";   // 默认超级管理员手机号，登录时须填写
@@ -297,6 +339,9 @@ int run(const std::string& configPath) {
     // 鉴权守卫（所有业务 handler 经此解析身份 / 权限点）
     Guard guard(&cfg, &conn, &jwt);
     AuthContext actx{&cfg, &conn, &jwt};
+
+    // 服务器重启后自动拉起所有已批准的守护进程
+    ServiceHandler::bootRecovery(conn, cfg);
 
     http::Router router;
     HealthHandler::registerRoutes(router);

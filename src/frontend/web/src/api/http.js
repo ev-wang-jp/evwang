@@ -1,6 +1,5 @@
 ﻿import axios from 'axios'
 import { ElMessage } from 'element-plus'
-import router from '../router'
 import { useAuthStore } from '../store/auth'
 
 // 统一 axios 实例：携带 JWT，统一错误提示
@@ -61,54 +60,131 @@ function notifyError(hint, type) {
   ElMessage({ type: type || 'error', message: hint })
 }
 
+// 动态获取 router，避免顶部 import 造成循环依赖（router → auth → api → http → router）
+async function getRouter() {
+  const mod = await import('../router')
+  return mod.default
+}
+
+// ===== 自动刷新 token：401 时先用 refreshToken 换新 token，成功则重放原请求 =====
+let refreshing = null
+let pendingQueue = []
+function enqueueRetry(config) {
+  return new Promise((resolve) => {
+    pendingQueue.push(() => {
+      config.headers.Authorization = `Bearer ${useAuthStore().accessToken}`
+      resolve(http(config))
+    })
+  })
+}
+async function doRefresh() {
+  if (refreshing) return refreshing
+  const auth = useAuthStore()
+  if (!auth.refreshToken) throw new Error('no refresh token')
+  refreshing = axios
+    .post('/api/v1/auth/refresh', { refresh_token: auth.refreshToken })
+    .then((r) => {
+      const data = r.data && r.data.data
+      if (!data || !data.access_token) throw new Error('refresh failed')
+      auth.accessToken = data.access_token
+      auth.refreshToken = data.refresh_token || auth.refreshToken
+      if (data.user) auth.user = auth.normalizeUser(data.user)
+      localStorage.setItem('evwang_access', auth.accessToken)
+      if (data.refresh_token) localStorage.setItem('evwang_refresh', auth.refreshToken)
+      if (data.user) localStorage.setItem('evwang_user', JSON.stringify(auth.user))
+      return data.access_token
+    })
+    .finally(() => {
+      const q = pendingQueue
+      pendingQueue = []
+      refreshing = null
+      q.forEach((fn) => fn())
+    })
+  return refreshing
+}
+
 http.interceptors.response.use(
-  (resp) => {
+  async (resp) => {
     const body = resp.data
-    const authEp = isAuthEndpoint(resp.config && resp.config.url)
-    // 后端统一 { code, message, data }；code!==0 视为业务失败
+    const cfg = resp.config
+    const authEp = isAuthEndpoint(cfg && cfg.url)
     if (body && typeof body.code === 'number' && body.code !== 0) {
-      // 特殊码：受保护接口 401 才统一走登录失效
-      if (body.code === 401 && !authEp) {
-        const auth = useAuthStore()
-        auth.clear()
-        router.push('/login')
-        ElMessage.warning('登录已失效，请重新登录')
-      } else {
-        const hint = authEp && body.code === 401
-          ? authHint(body)
-          : friendlyMessage(body, '操作失败，请稍后重试')
-        notifyError(hint, body.code === 403 ? 'info' : undefined)
+      // 业务码 401（后端返回 HTTP 200 但 body.code=401）：先刷新 token 再重放
+      if (body.code === 401 && !authEp && !cfg.__retried) {
+        cfg.__retried = true
+        const auth0 = useAuthStore()
+        const wasLoggedIn = !!auth0.accessToken
+        try {
+          await doRefresh()
+          cfg.headers.Authorization = `Bearer ${useAuthStore().accessToken}`
+          return http(cfg)
+        } catch (e) {
+          auth0.clear()
+          // 只有之前有登录态的用户才跳登录页；未登录访问公开页面静默降级
+          if (wasLoggedIn) {
+            try {
+              const r = await getRouter()
+              if (r.currentRoute.value.path !== '/login') {
+                r.push('/login')
+                ElMessage.warning('登录已失效，请重新登录')
+              }
+            } catch (_) {}
+          }
+          return Promise.reject(body)
+        }
       }
+      const hint = authEp && body.code === 401
+        ? authHint(body)
+        : friendlyMessage(body, '操作失败，请稍后重试')
+      notifyError(hint, body.code === 403 ? 'info' : undefined)
       return Promise.reject(body)
     }
     return resp
   },
-  (error) => {
+  async (error) => {
     const status = error.response && error.response.status
     const data = error.response && error.response.data
-    const authEp = isAuthEndpoint(error.config && error.config.url)
+    const cfg = error.config
+    const authEp = isAuthEndpoint(cfg && cfg.url)
 
-    if (status === 401 && !authEp) {
-      const auth = useAuthStore()
-      auth.clear()
-      // 防重复跳转
-      if (router.currentRoute.value.path !== '/login') router.push('/login')
-      ElMessage.warning('登录已失效，请重新登录')
-    } else if (status === 403) {
-      if (error.config && error.config.silent) return Promise.reject(error)
+    // HTTP 401：先刷新 token，成功则重放原请求
+    if (status === 401 && !authEp && cfg && !cfg.__retried) {
+      cfg.__retried = true
+      const auth0 = useAuthStore()
+      const wasLoggedIn = !!auth0.accessToken
+      try {
+        await doRefresh()
+        cfg.headers.Authorization = `Bearer ${useAuthStore().accessToken}`
+        return http(cfg)
+      } catch (e) {
+        auth0.clear()
+        // 只有之前有登录态的用户才跳登录页；未登录访问公开页面静默降级
+        if (wasLoggedIn) {
+          try {
+            const r = await getRouter()
+            if (r.currentRoute.value.path !== '/login') {
+              r.push('/login')
+              ElMessage.warning('登录已失效，请重新登录')
+            }
+          } catch (_) {}
+        }
+        return Promise.reject(error)
+      }
+    }
+
+    if (status === 403) {
+      if (cfg && cfg.silent) return Promise.reject(error)
       notifyError(friendlyMessage(data, '暂无权限进行此操作，请联系管理员'), 'info')
-    } else if (status >= 500 && !error.config.silent) {
+    } else if (status >= 500 && !(cfg && cfg.silent)) {
       const hint = friendlyMessage(data, '操作失败，请稍后重试')
       notifyError(hint)
     } else if (status) {
-      // 标记为 silent 的后台请求失败时静默降级，不打扰用户
-      if (error.config && error.config.silent) return Promise.reject(error)
+      if (cfg && cfg.silent) return Promise.reject(error)
       const hint = authEp && status === 401
         ? authHint(data)
         : friendlyMessage(data, '请求失败（HTTP ' + status + '），请检查后重试')
       notifyError(hint)
     } else {
-      // 网络层错误（无响应）
       if (!error.__notified) {
         ElMessage.error(typeof navigator !== 'undefined' && !navigator.onLine
           ? '网络已断开，请检查连接'

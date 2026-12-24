@@ -23,6 +23,11 @@ std::mutex& appsMutex() { static std::mutex m; return m; }
 // ---------- 项目管理（数据源，自营项目亦由此读取） ----------
 std::string projectsPath(const Config& cfg) { return cfg.data_root + "/res/projects.json"; }
 
+// 项目附件落盘目录：<static_root>/apps/<id>/ ，由静态托管直接对外暴露
+fs::path appAssetDir(const Config& cfg, int64_t id) {
+    return fs::path(cfg.http.static_root) / "apps" / std::to_string(id);
+}
+
 json defaultProjects() {
     return json{{"projects", json::array()}, {"next_id", 1}};
 }
@@ -49,8 +54,19 @@ bool saveProjects(const Config& cfg, const json& j) {
     std::error_code ec;
     fs::create_directories(fs::path(projectsPath(cfg)).parent_path(), ec);
     std::ofstream out(projectsPath(cfg), std::ios::trunc);
-    if (!out) return false;
+    if (!out) {
+        log::error("projects save: open failed -> " + projectsPath(cfg));
+        return false;
+    }
     out << j.dump(2);
+    out.flush();
+    out.close();
+    if (out.fail()) {
+        log::error("projects save: write failed -> " + projectsPath(cfg));
+        return false;
+    }
+    log::info("projects saved -> " + projectsPath(cfg) +
+              " (" + std::to_string(j.value("projects", json::array()).size()) + " projects)");
     return true;
 }
 
@@ -83,6 +99,8 @@ json selfAppOf(const json& p) {
     a["time"] = p.value("updated_at", "");
     // 下载路径沿用静态托管约定：<static_root>/apps/<id>/<id>-v<version>.tar.gz
     a["path"] = version.empty() ? "" : ("/apps/" + slug + "/" + slug + "-v" + version + ".tar.gz");
+    // 主页 MD 文档（若已上传），自营项目详情页据此拉取并渲染
+    a["doc_path"] = p.value("doc_path", "");
     return a;
 }
 
@@ -100,6 +118,9 @@ json cleanProject(json p) {
     if (!p.contains("updated_at")) p["updated_at"] = p.value("created_at", "");
     if (!p.contains("members") || !p["members"].is_array())
         p["members"] = json::array();
+    // 项目附件：主页 MD 文档 / 安装包（由上传接口落盘到静态托管目录后回写路径）
+    if (!p.contains("doc_path") || !p["doc_path"].is_string()) p["doc_path"] = "";
+    if (!p.contains("pkg_path") || !p["pkg_path"].is_string()) p["pkg_path"] = "";
     return p;
 }
 
@@ -127,6 +148,10 @@ void ProjectHandler::registerRoutes(http::Router& router, Guard* guard) {
                [guard](const http::Request& r) {
                    if (r.pathOnly.find("/members") != std::string::npos)
                        return pmAddMember(r, guard);
+                   if (r.pathOnly.find("/doc") != std::string::npos)
+                       return pmUploadDoc(r, guard);
+                   if (r.pathOnly.find("/pkg") != std::string::npos)
+                       return pmUploadPkg(r, guard);
                    return guardErr(404, 404, "unknown project action");
                });
 }
@@ -147,8 +172,12 @@ http::Response ProjectHandler::list(const http::Request& req, Guard* g) {
 http::Response ProjectHandler::pmList(const http::Request& req, Guard* g) {
     Actor actor;
     if (!requireProjectLevel(req, g, actor, 1)) return guardErr(403, 403, "forbidden");
+    json root = loadProjects(*g->cfg());
+    int count = root["projects"].is_array() ? (int)root["projects"].size() : 0;
+    log::info("projects list read <- " + projectsPath(*g->cfg()) +
+              " (count=" + std::to_string(count) + ")");
     json arr = json::array();
-    for (auto& p : loadProjects(*g->cfg())["projects"]) arr.push_back(cleanProject(p));
+    for (auto& p : root["projects"]) arr.push_back(cleanProject(p));
     json j;
     j["code"] = 0;
     j["message"] = "ok";
@@ -308,6 +337,101 @@ http::Response ProjectHandler::pmRemoveMember(const http::Request& req, Guard* g
         return http::Response::ok(j.dump());
     }
     return guardErr(404, 404, "project not found");
+}
+
+// ---------- 项目附件上传：主页 MD 文档 ----------
+http::Response ProjectHandler::pmUploadDoc(const http::Request& req, Guard* g) {
+    Actor actor;
+    if (!requireProjectLevel(req, g, actor, 4)) return guardErr(403, 403, "forbidden");
+    std::string idStr = projectIdOf(req);
+    if (idStr.empty()) return guardErr(400, 400, "project id required");
+    int64_t id = 0; try { id = std::stoll(idStr); } catch (...) { return guardErr(400, 400, "bad id"); }
+    if (req.body.empty()) return guardErr(400, 400, "文件内容为空");
+
+    json root = loadProjects(*g->cfg());
+    bool found = false;
+    for (auto& p : root["projects"]) {
+        if (p.value("id", (int64_t)-1) != id) continue;
+        found = true;
+        break;
+    }
+    if (!found) return guardErr(404, 404, "project not found");
+
+    std::error_code ec;
+    fs::path dir = appAssetDir(*g->cfg(), id);
+    fs::create_directories(dir, ec);
+    if (ec) return guardErr(500, 500, "创建目录失败");
+    fs::path dest = dir / "README.md";
+    {
+        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+        out.write(req.body.data(), (std::streamsize)req.body.size());
+        if (!out) return guardErr(500, 500, "写入失败");
+    }
+
+    // 回写 doc_path（对外可访问的静态 URL）
+    std::string url = "/apps/" + std::to_string(id) + "/README.md";
+    for (auto& p : root["projects"]) {
+        if (p.value("id", (int64_t)-1) == id) {
+            p["doc_path"] = url;
+            p["updated_at"] = time_util::nowUtc();
+            break;
+        }
+    }
+    if (!saveProjects(*g->cfg(), root)) return guardErr(500, 500, "save failed");
+    log::info("project doc uploaded: #" + std::to_string(id) + " -> " + dest.string() +
+              " (" + std::to_string(req.body.size()) + "B) by " + actor.account);
+    json j; j["code"] = 0; j["message"] = "ok";
+    j["data"] = json{{"doc_path", url}, {"size", (int64_t)req.body.size()}};
+    return http::Response::ok(j.dump());
+}
+
+// ---------- 项目附件上传：安装包（命名沿用自营项目下载约定） ----------
+http::Response ProjectHandler::pmUploadPkg(const http::Request& req, Guard* g) {
+    Actor actor;
+    if (!requireProjectLevel(req, g, actor, 4)) return guardErr(403, 403, "forbidden");
+    std::string idStr = projectIdOf(req);
+    if (idStr.empty()) return guardErr(400, 400, "project id required");
+    int64_t id = 0; try { id = std::stoll(idStr); } catch (...) { return guardErr(400, 400, "bad id"); }
+    if (req.body.empty()) return guardErr(400, 400, "文件内容为空");
+
+    json root = loadProjects(*g->cfg());
+    std::string version;
+    bool found = false;
+    for (auto& p : root["projects"]) {
+        if (p.value("id", (int64_t)-1) != id) continue;
+        version = p.value("version", "");
+        found = true;
+        break;
+    }
+    if (!found) return guardErr(404, 404, "project not found");
+    if (version.empty()) return guardErr(400, 400, "请先在项目编辑中填写版本号，再上传安装包");
+
+    std::error_code ec;
+    fs::path dir = appAssetDir(*g->cfg(), id);
+    fs::create_directories(dir, ec);
+    if (ec) return guardErr(500, 500, "创建目录失败");
+    std::string fname = std::to_string(id) + "-v" + version + ".tar.gz";
+    fs::path dest = dir / fname;
+    {
+        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+        out.write(req.body.data(), (std::streamsize)req.body.size());
+        if (!out) return guardErr(500, 500, "写入失败");
+    }
+
+    std::string url = "/apps/" + std::to_string(id) + "/" + fname;
+    for (auto& p : root["projects"]) {
+        if (p.value("id", (int64_t)-1) == id) {
+            p["pkg_path"] = url;
+            p["updated_at"] = time_util::nowUtc();
+            break;
+        }
+    }
+    if (!saveProjects(*g->cfg(), root)) return guardErr(500, 500, "save failed");
+    log::info("project pkg uploaded: #" + std::to_string(id) + " -> " + dest.string() +
+              " (" + std::to_string(req.body.size()) + "B) by " + actor.account);
+    json j; j["code"] = 0; j["message"] = "ok";
+    j["data"] = json{{"pkg_path", url}, {"size", (int64_t)req.body.size()}};
+    return http::Response::ok(j.dump());
 }
 
 }  // namespace evwang

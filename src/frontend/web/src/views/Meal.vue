@@ -133,6 +133,36 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="detailVisible" width="640px" class="meal-dialog" :show-close="true">
+      <div v-if="detailDish" class="detail-wrap">
+        <div v-if="detailDish.image" class="detail-img-wrap">
+          <img :src="dishImageUrl(detailDish)" :alt="detailDish.name" class="detail-img" />
+        </div>
+        <div class="detail-head">
+          <span class="detail-name">{{ detailDish.name }}</span>
+          <span class="dish-tag">{{ detailDish.category }}</span>
+        </div>
+        <div class="detail-meta">
+          <span>🔥 {{ detailDish.clicks }}</span>
+          <span>by {{ detailDish.uploader || '匿名' }}</span>
+        </div>
+        <div v-if="detailDish.ingredients" class="detail-row">
+          <span class="detail-label">🧺 食材</span>
+          <span>{{ detailDish.ingredients }}</span>
+        </div>
+        <div v-if="detailDish.seasonings" class="detail-row">
+          <span class="detail-label">🧂 调料</span>
+          <span>{{ detailDish.seasonings }}</span>
+        </div>
+        <div v-if="stepsOf(detailDish).length" class="detail-row">
+          <span class="detail-label">👩‍🍳 做法</span>
+          <ol class="method-list">
+            <li v-for="(s, i) in stepsOf(detailDish)" :key="i">{{ s }}</li>
+          </ol>
+        </div>
+      </div>
+    </el-dialog>
+
     <el-dialog v-model="reviewVisible" title="菜品审核" width="620px" class="meal-dialog">
       <div v-if="!pending.length" class="empty small">暂无待审核的菜品 🎉</div>
       <div v-else class="review-list">
@@ -210,6 +240,8 @@ export default {
       onlyMine: false,
       uploadVisible: false,
       reviewVisible: false,
+      detailVisible: false,
+      detailDish: null,
       dictVisible: false,
       dictTab: 'ingredient',
       submitting: false,
@@ -319,11 +351,18 @@ export default {
       return circled.length > 1 ? circled : lines
     },
     async onDishClick(d) {
+      this.detailDish = d
+      this.detailVisible = true
       try {
         const r = await mealClickDish(d.id)
         if (r && r.dish) {
           const idx = this.dishes.findIndex((x) => Number(x.id) === Number(d.id))
-          if (idx >= 0) this.dishes[idx] = { ...this.dishes[idx], clicks: r.dish.clicks }
+          if (idx >= 0) {
+            this.dishes[idx] = { ...this.dishes[idx], clicks: r.dish.clicks }
+            if (this.detailDish && Number(this.detailDish.id) === Number(d.id)) {
+              this.detailDish = { ...this.detailDish, clicks: r.dish.clicks }
+            }
+          }
         }
       } catch (e) {}
     },
@@ -544,6 +583,22 @@ export default {
   text-align: center; padding: 16px; font-size: 13px; color: #d394a3;
   border-top: 1px solid #ffe0e8;
 }
+
+.detail-wrap { display: flex; flex-direction: column; gap: 14px; }
+.detail-img-wrap {
+  width: 100%; height: 220px; border-radius: 16px; overflow: hidden;
+  background: #ffeef3;
+}
+.detail-img { width: 100%; height: 100%; object-fit: cover; }
+.detail-head { display: flex; align-items: center; gap: 10px; }
+.detail-name { font-size: 22px; font-weight: 800; color: #5b4a52; }
+.detail-meta { display: flex; gap: 16px; color: #c99aa7; font-size: 13px; }
+.detail-row {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: 12px; background: #fff6f8;
+  border: 1px solid #ffe0e8; color: #8a6a76; font-size: 14px; line-height: 1.7;
+}
+.detail-label { font-weight: 700; color: #b07a8c; font-size: 13px; }
 
 .meal-dialog :deep(.el-dialog) {
   border-radius: 20px;

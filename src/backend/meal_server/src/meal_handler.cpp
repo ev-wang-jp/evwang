@@ -28,6 +28,7 @@ namespace {
 std::mutex g_dbMutex;
 auth::Jwt* g_jwt = nullptr;
 std::string g_resRoot;
+std::string g_cookbookPath;
 
 const std::vector<std::string> kCategories = {
     "川菜", "粤菜", "湘菜", "鲁菜", "东北菜", "家常菜", "西餐", "小吃"};
@@ -403,28 +404,77 @@ void parseCookbook(const std::string& mdPath) {
     }
 }
 
-}  // namespace
+void appendDishToCookbook(const json& dish) {
+    std::string path = g_cookbookPath;
+    if (path.empty()) {
+        log::error("meal: cookbook path not configured, cannot append");
+        return;
+    }
 
-void MealHandler::init(auth::Jwt* jwt, const std::string& resRoot) {
-    g_jwt = jwt;
-    g_resRoot = resRoot;
-    std::lock_guard<std::mutex> lk(g_dbMutex);
-    ensureSchema();
-    loadDefaults(resRoot);
+    int nextNum = 1;
+    {
+        std::ifstream in(path);
+        if (in) {
+            std::string line;
+            while (std::getline(in, line)) {
+                if (line.rfind("## ", 0) == 0) nextNum++;
+            }
+        }
+    }
+
+    std::ofstream out(path, std::ios::app);
+    if (!out) {
+        log::error("meal: append cookbook failed: " + path);
+        return;
+    }
+
+    std::string name = dish.value("name", "");
+    std::string ingredients = dish.value("ingredients", "");
+    std::string seasonings = dish.value("seasonings", "");
+    std::string method = dish.value("method", "");
+
+    out << "\n## " << nextNum << ". " << name << "\n";
+    if (!ingredients.empty())
+        out << "*食材：*" << ingredients << "\n";
+    if (!seasonings.empty())
+        out << "*调料：*" << seasonings << "\n";
+    out << "*做法：*\n";
+
+    std::vector<std::string> steps;
+    {
+        std::string cur;
+        for (char c : method) {
+            if (c == '\n') { steps.push_back(cur); cur.clear(); }
+            else cur += c;
+        }
+        if (!cur.empty()) steps.push_back(cur);
+    }
+    for (size_t i = 0; i < steps.size(); ++i) {
+        out << (i + 1) << ". " << steps[i] << "\n";
+    }
+    out.flush();
+    out.close();
+    log::info("meal: dish appended to cookbook.md: " + name + " (#" + std::to_string(nextNum) + ")");
 }
 
-void MealHandler::loadDefaults(const std::string& resRoot) {
+}  // namespace
+
+void MealHandler::init(auth::Jwt* jwt, const std::string& resRoot, const std::string& cookbookPath) {
+    g_jwt = jwt;
+    g_resRoot = resRoot;
+    g_cookbookPath = cookbookPath;
+    std::lock_guard<std::mutex> lk(g_dbMutex);
+    ensureSchema();
+    loadDefaults(resRoot, cookbookPath);
+}
+
+void MealHandler::loadDefaults(const std::string& resRoot, const std::string& cookbookPath) {
     std::string ingDir = resRoot + "/ingredients";
     std::string seaDir = resRoot + "/seasonings";
     scanAndUpsertDict(ingDir, "meal_ingredients", "name");
     scanAndUpsertDict(seaDir, "meal_seasonings", "name");
 
-    std::string cookbookPath = resRoot + "/cookbook.md";
-    if (cookbookPath.find("食物材料") != std::string::npos) {
-        parseCookbook(cookbookPath);
-    } else {
-        parseCookbook(cookbookPath);
-    }
+    parseCookbook(cookbookPath);
 }
 
 http::Response serveMealStatic(const http::Request& req) {
@@ -591,8 +641,13 @@ http::Response MealHandler::addDish(const http::Request& req) {
     if (rows.empty())
         return errJson(500, 500, "dish create failed");
 
+    json dish = dishJson(rows[0]);
+    if (status == "approved") {
+        appendDishToCookbook(dish);
+    }
+
     json data;
-    data["dish"] = dishJson(rows[0]);
+    data["dish"] = dish;
     return okJson(data);
 }
 
@@ -640,6 +695,17 @@ http::Response MealHandler::reviewDish(const http::Request& req) {
     eng.exec("UPDATE meal_dishes SET status='" + newStatus + "', approver_id=" + std::to_string(approver)
              + " WHERE id=" + std::to_string(id));
     eng.persist("meal_dishes");
+
+    if (action == "approve") {
+        std::vector<std::vector<std::string>> full;
+        eng.query("SELECT id,name,category,image,clicks,ingredients,seasonings,method,"
+                  "uploader,uploader_id,created_at,status,approver_id "
+                  "FROM meal_dishes WHERE id=" + std::to_string(id) + " LIMIT 1", full);
+        if (!full.empty()) {
+            json dish = dishJson(full[0]);
+            appendDishToCookbook(dish);
+        }
+    }
 
     rows.clear();
     eng.query("SELECT id,name,category,image,clicks,ingredients,seasonings,method,"

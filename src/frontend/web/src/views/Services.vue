@@ -11,7 +11,9 @@
       <!-- 已上传服务（平台自建） -->
       <el-tab-pane label="已上传服务" name="mine">
         <el-table :data="services" stripe>
-          <el-table-column prop="id" label="ID" width="70" />
+          <el-table-column label="进程ID" width="90">
+            <template #default="{ row }">{{ row.run_pid || row.id }}</template>
+          </el-table-column>
           <el-table-column prop="name" label="服务名" min-width="140" show-overflow-tooltip />
           <el-table-column prop="description" label="说明" min-width="160" show-overflow-tooltip>
             <template #default="{ row }">{{ row.description || '—' }}</template>
@@ -22,11 +24,13 @@
               <el-tag :type="statusType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="uploader_account" label="上传人" width="110" />
+          <el-table-column label="上传人" width="120">
+            <template #default="{ row }">{{ uploaderName(row.uploader_account) }}</template>
+          </el-table-column>
           <el-table-column label="上传时间" width="160">
             <template #default="{ row }">{{ row.created_at || '—' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="280">
+          <el-table-column label="操作" width="340">
             <template #default="{ row }">
               <el-button v-if="canApprove(row)" link type="success" size="small"
                 :loading="row._op === 'approve'" @click="approve(row)">批准</el-button>
@@ -34,6 +38,8 @@
                 :loading="row._op === 'start'" @click="start(row)">启动</el-button>
               <el-button v-if="canStop(row)" link type="warning" size="small"
                 :loading="row._op === 'stop'" @click="stop(row)">停止</el-button>
+              <el-button v-if="canReplace(row)" link type="info" size="small"
+                :loading="row._op === 'replace'" @click="openReplace(row)">替换</el-button>
               <el-button v-if="canDelete(row)" link type="danger" size="small"
                 :loading="row._op === 'delete'" @click="remove(row)">卸载</el-button>
             </template>
@@ -86,9 +92,6 @@
     <!-- 上传对话框 -->
     <el-dialog v-model="uploadOpen" title="上传服务" width="520px">
       <el-form :model="form" label-width="90px">
-        <el-form-item label="服务名" required>
-          <el-input v-model="form.name" placeholder="字母/数字/下划线-，唯一" />
-        </el-form-item>
         <el-form-item label="说明">
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="服务用途说明" />
         </el-form-item>
@@ -99,6 +102,7 @@
           <el-upload :auto-upload="false" :limit="1" :on-change="onFile" :on-remove="onFileRemove">
             <el-button>选择可执行文件 / 脚本</el-button>
           </el-upload>
+          <div class="upload-hint">服务名自动取文件名（去掉扩展名），保证唯一</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -106,11 +110,29 @@
         <el-button type="primary" :loading="uploading" @click="submit">上传</el-button>
       </template>
     </el-dialog>
+
+    <!-- 替换对话框 -->
+    <el-dialog v-model="replaceOpen" :title="`替换服务：${replaceTarget?.name || ''}`" width="480px">
+      <el-alert type="warning" :closable="false" style="margin-bottom: 16px">
+        替换将停止当前进程，写入新文件后自动重启守护。
+      </el-alert>
+      <el-form label-width="90px">
+        <el-form-item label="新文件" required>
+          <el-upload :auto-upload="false" :limit="1" :on-change="onReplaceFile" :on-remove="onReplaceFileRemove">
+            <el-button>选择新版本文件</el-button>
+          </el-upload>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="replaceOpen = false">取消</el-button>
+        <el-button type="primary" :loading="replacing" @click="submitReplace">替换并重启</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script>
-import { listServices, listSystemServices, uploadService, approveService, startService, stopService, deleteService } from '../api'
+import { listServices, listSystemServices, uploadService, approveService, startService, stopService, deleteService, replaceService, listUsers } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import { Search } from '@element-plus/icons-vue'
@@ -120,11 +142,13 @@ export default {
   data() {
     return {
       tab: 'mine',
-      services: [], sysServices: [], loading: false,
+      services: [], sysServices: [], users: [], loading: false,
       sysKw: '', sysState: '', sysCurrent: 1,
       uploadOpen: false, uploading: false,
       form: { name: '', description: '', cmd: '' },
-      file: null
+      file: null,
+      replaceOpen: false, replacing: false,
+      replaceTarget: null, replaceFile: null
     }
   },
   computed: {
@@ -159,11 +183,20 @@ export default {
   mounted() {
     this.load()
     this.loadSys()
+    this.loadUsers()
     this.timer = setInterval(() => { this.load(); this.loadSys(); }, 2000)
   },
   beforeUnmount() { if (this.timer) clearInterval(this.timer) },
   methods: {
     openUpload() { this.uploadOpen = true },
+    uploaderName(account) {
+      if (!account) return '—'
+      const found = (this.users || []).find((u) => u.account === account)
+      return found ? (found.display_name || found.account) : account
+    },
+    async loadUsers() {
+      try { this.users = (await listUsers()) || [] } catch (e) {}
+    },
     async load() {
       try {
         const list = (await listServices()) || []
@@ -177,22 +210,43 @@ export default {
     },
     onFile(f) { this.file = f.raw },
     onFileRemove() { this.file = null },
+    onReplaceFile(f) { this.replaceFile = f.raw },
+    onReplaceFileRemove() { this.replaceFile = null },
     async submit() {
-      const name = (this.form.name || '').trim()
-      if (!name) return ElMessage.warning('请填写服务名')
       if (!this.file) return ElMessage.warning('请选择文件')
       this.uploading = true
       try {
         const r = await uploadService({
-          name, description: this.form.description,
+          description: this.form.description,
           filename: this.file.name, cmd: this.form.cmd
         }, this.file)
-        ElMessage.success(r && r.status === 'approved' ? '上传成功，已直接生效' : '上传成功，待批准')
+        ElMessage.success(r && r.status === 'running' ? '上传成功，已自动守护' : '上传成功，待批准')
         this.uploadOpen = false
         this.form = { name: '', description: '', cmd: '' }
         this.file = null
         this.load()
       } catch (e) {} finally { this.uploading = false }
+    },
+    canReplace(row) {
+      if (!this.isSuper && this.level < 5) return false
+      return ['approved', 'running', 'stopped', 'error'].includes(row.status)
+    },
+    openReplace(row) {
+      this.replaceTarget = row
+      this.replaceFile = null
+      this.replaceOpen = true
+    },
+    async submitReplace() {
+      if (!this.replaceFile) return ElMessage.warning('请选择新版本文件')
+      this.replacing = true
+      try {
+        await replaceService(this.replaceTarget.id, this.replaceFile)
+        ElMessage.success('已替换并重启')
+        this.replaceOpen = false
+        this.replaceTarget = null
+        this.replaceFile = null
+        this.load()
+      } catch (e) {} finally { this.replacing = false }
     },
     canApprove(row) {
       if (!this.isSuper && this.level < 5) return false
@@ -289,4 +343,5 @@ export default {
 .sys-dot.ok { background: #34d399; box-shadow: 0 0 6px #34d399; }
 .sys-dot.bad { background: #f87171; box-shadow: 0 0 6px #f87171; }
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
+.upload-hint { font-size: 12px; color: var(--tech-muted); margin-top: 6px; }
 </style>

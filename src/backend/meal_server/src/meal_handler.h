@@ -20,19 +20,21 @@ namespace evwang {
 //   meal_ingredients  食材字典（id, name, image），启动时从素材目录自动加载
 //   meal_seasonings   调料字典（id, name, image），启动时从素材目录自动加载
 //
-// 素材目录约定：启动时从 <data-root>/res/meal/ 扫描三类文件自动入表：
-//   ingredients/   ← 食材图片，文件名（去扩展名）作为 name
-//   seasonings/    ← 调料图片
-//   dishes/        ← 菜品图片（可选）
-// 菜谱内容默认数据同目录下 cookbook.md，Markdown 格式自动解析入 meal_dishes。
+// 餐饮所有资源统一放 <data-root>/db/meal/ 下（一个目录管完）：
+//   数据库表（users / meal_dishes / meal_ingredients / meal_seasonings）
+//   cookbook.md          ← 菜谱数据（Markdown 格式，启动时自动解析入 meal_dishes）
+//   ingredients/         ← 食材图片，文件名（去扩展名）作为 name
+//   seasonings/          ← 调料图片
+//   dishes/              ← 菜品图片（可选）
+// 审核通过的用户上传菜品会自动回写 cookbook.md。
 class MealHandler {
 public:
     // jwtSecret 为空时跳过鉴权（仅本地直连调试用），否则必须校验 Bearer token
-    static void init(auth::Jwt* jwt, const std::string& resRoot);
+    static void init(auth::Jwt* jwt, const std::string& resRoot, const std::string& cookbookPath);
     static void registerRoutes(http::Router& router);
 
     // 素材目录扫描 + cookbook.md 解析入口（可显式调用也可由 init 内自动触发）
-    static void loadDefaults(const std::string& resRoot);
+    static void loadDefaults(const std::string& resRoot, const std::string& cookbookPath);
 
 private:
     static http::Response ping(const http::Request& req);

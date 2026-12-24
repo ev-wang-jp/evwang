@@ -59,6 +59,10 @@
           <el-icon><Connection /></el-icon>
           <span>网络网关</span>
         </el-menu-item>
+        <el-menu-item v-if="canService" index="/permission-config">
+          <el-icon><Key /></el-icon>
+          <span>权限设置</span>
+        </el-menu-item>
         <el-menu-item index="/settings">
           <el-icon><Setting /></el-icon>
           <span>{{ $t('menu.settings') }}</span>
@@ -107,7 +111,7 @@
 </template>
 
 <script>
-import { Message, ChatLineRound, User, Setting, SwitchButton, Monitor, Cpu, Grid, OfficeBuilding, Connection, Box, Menu } from '@element-plus/icons-vue'
+import { Message, ChatLineRound, User, Setting, SwitchButton, Monitor, Cpu, Grid, OfficeBuilding, Connection, Box, Menu, Key } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import { unreadCount, contactUnreadCount } from '../api'
@@ -132,6 +136,7 @@ export default {
       if (p.startsWith('/sysmonitor')) return '/sysmonitor'
       if (p.startsWith('/services')) return '/services'
       if (p.startsWith('/network')) return '/network'
+      if (p.startsWith('/permission-config')) return '/permission-config'
       if (p.startsWith('/sitecontent')) return '/sitecontent'
       if (p.startsWith('/projects')) return '/projects'
       return p
@@ -193,6 +198,7 @@ export default {
       if (p.startsWith('/sysmonitor')) return this.$t('menu.monitor')
       if (p.startsWith('/services')) return this.$t('menu.services')
       if (p.startsWith('/network')) return '网络网关'
+      if (p.startsWith('/permission-config')) return '权限设置'
       if (p.startsWith('/sitecontent')) return this.$t('siteContent.showTab')
       if (p.startsWith('/projects')) return this.$t('menu.projects')
       if (p.startsWith('/files')) return this.$t('menu.files')
@@ -209,14 +215,14 @@ export default {
     },
     async onCommand(cmd) {
       if (cmd === 'home') {
-        this.$router.push('/')
+        window.location.href = '/'
       } else if (cmd === 'settings') {
         this.$router.push('/settings')
       } else if (cmd === 'logout') {
         await ElMessageBox.confirm(this.$t('home.confirmLogout'), this.$t('common.confirm'))
         this.auth.clear()
         ElMessage.success(this.$t('home.logout'))
-        this.$router.push('/')
+        window.location.href = '/'
       }
     }
   }

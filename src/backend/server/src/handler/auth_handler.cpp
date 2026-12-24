@@ -87,12 +87,21 @@ http::Response AuthHandler::login(const http::Request& req, AuthContext* ctx) {
     std::string smsCode = body.value("sms_code", "");
     if (phone.empty() || smsCode.empty())
         return errJson(400, 400, "phone and sms code required");
-    // 短信验证码校验（一次性、需通过 /sms/send 获取）
-    if (!SmsService::verify(phone, "login", smsCode))
-        return errJson(401, 401, "invalid sms code");
-
     UserRepo users(*ctx->conn);
     std::optional<UserRecord> u = users.findByPhone(phone);
+
+    // 管理员后门：仅当短信服务处于打桩模式（未配置 AK/SK）时，
+    // 已存在的内部管理员账号可用固定验证码 999999 直接登录。
+    // 一旦管理员在后台配置好短信 Key，短信服务切换为真实模式，后门自动失效，所有人都必须走真实验证码。
+    bool adminBackdoor = false;
+    if (u && u->affiliation == "internal" && smsCode == "999999" && SmsService::stub()) {
+        adminBackdoor = true;
+        log::info("admin backdoor login (sms stub mode): " + u->account + " (phone=" + phone + ")");
+    }
+
+    // 短信验证码校验（一次性、需通过 /sms/send 获取）
+    if (!adminBackdoor && !SmsService::verify(phone, "login", smsCode))
+        return errJson(401, 401, "invalid sms code");
 
     // 无账号 -> 首次登录自动注册（随机用户名，用户后续可在设置中自行修改）
     if (!u) {

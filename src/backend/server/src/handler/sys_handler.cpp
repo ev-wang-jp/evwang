@@ -34,6 +34,10 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// 前向声明：实现见本文件底部匿名 namespace
+bool pidAlive(int pid);
+int startDaemon(const std::string& workDir, const std::string& cmd);
+
 std::string servicesRoot(const Config& cfg) {
     return cfg.data_root + "/services";
 }
@@ -289,13 +293,14 @@ void ServiceHandler::registerRoutes(http::Router& router, Guard* guard) {
                [guard](const http::Request& r) {
                    if (r.pathOnly.find("/start") != std::string::npos) return start(r, guard);
                    if (r.pathOnly.find("/stop") != std::string::npos) return stop(r, guard);
+                   if (r.pathOnly.find("/replace") != std::string::npos) return replace(r, guard);
                    return guardErr(404, 404, "not found");
                });
     router.add("DELETE", "/api/v1/services/",
                [guard](const http::Request& r) { return remove(r, guard); });
 }
 
-// 上传：4/5/6 可上传；4 级需 5 级批准，5 级需另一 5 级（或 6 级）批准，6 级（超管）直接批准
+// 上传：4/5/6 可上传；4 级需 5 级批准，5 级需另一 5 级（或 6 级）批准，6 级（超管）直接批准并自动守护
 http::Response ServiceHandler::create(const http::Request& req, Guard* g) {
     Actor actor;
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
@@ -303,26 +308,26 @@ http::Response ServiceHandler::create(const http::Request& req, Guard* g) {
     if (!g->isSuperAdmin(actor) && !g->requireLevel(actor, 4))
         return guardErr(403, 403, "服务控制需经理及以上等级");
 
-    // name 与 filename 均需净化后使用
-    std::string rawName = str::trim(req.queryValue("name"));
-    std::string name = sanitizeName(rawName);
-    std::string description = req.queryValue("description");
+    // 服务名直接用文件名（净化后），不再单独输入名称，保证唯一且即文件名
     std::string filename = sanitizeFile(str::trim(req.queryValue("filename")));
+    std::string name = filename.empty() ? "svc" : filename;
+    // 去掉扩展名作为服务名（如 meal_server.bin -> meal_server）
+    auto dot = name.find_last_of('.');
+    if (dot != std::string::npos) name = name.substr(0, dot);
+    std::string description = req.queryValue("description");
     std::string exec_cmd = str::trim(req.queryValue("cmd"));
-    if (rawName.empty()) return guardErr(400, 400, "name required (字母/数字/_-)");
     if (req.body.empty()) return guardErr(400, 400, "file content required");
-    if (filename.empty()) filename = "svc";
 
     ServiceRepo repo(*g->conn());
-    // name 唯一性预查，返回友好错误而非依赖 DB 冲突
-    if (repo.findByName(name)) return guardErr(409, 409, "服务名已存在");
+    // name 唯一性预查
+    if (repo.findByName(name)) return guardErr(409, 409, "服务名已存在（请用替换功能更新）");
 
     fs::path root = servicesRoot(*g->cfg());
     std::error_code ec;
     fs::create_directories(root, ec);
 
-    // 用 uid+name 生成落盘文件名（name 已净化、唯一），避免任何路径穿越
-    std::string fileKey = std::to_string(actor.uid) + "_" + name + ".bin";
+    // 落盘文件名：服务名 + .bin
+    std::string fileKey = name + ".bin";
     fs::path dest = root / fileKey;
     {
         std::ofstream out(dest, std::ios::binary);
@@ -335,7 +340,6 @@ http::Response ServiceHandler::create(const http::Request& req, Guard* g) {
         }
     }
 #if defined(__linux__)
-    // 赋予执行权限（若失败则上层也可感知；这里继续，落盘名不可执行时由启动阶段报错）
     ::chmod(dest.c_str(), 0755);
 #endif
 
@@ -349,7 +353,7 @@ http::Response ServiceHandler::create(const http::Request& req, Guard* g) {
     s.file_key = fileKey;
     s.exec_cmd = exec_cmd;
     s.uploader_id = actor.uid;
-    // 超管(6) 上传直接生效；其余进入 pending 待批
+    // 超管(6) 上传直接生效并自动守护；其余进入 pending 待批
     s.status = g->isSuperAdmin(actor) ? ServiceRepo::StApproved() : ServiceRepo::StPending();
     int64_t id = repo.create(s);
     if (id <= 0) {
@@ -362,11 +366,31 @@ http::Response ServiceHandler::create(const http::Request& req, Guard* g) {
                 "upload " + filename + " (pending=" +
                     std::string(s.status == ServiceRepo::StPending() ? "yes" : "no") + ")");
     log::info("service uploaded: " + name);
+
+    // 超管上传：自动作为守护进程启动
+    int autoPid = 0;
+    if (s.status == ServiceRepo::StApproved()) {
+        std::string cmd = exec_cmd;
+        if (cmd.find("--data-root") == std::string::npos && !g->cfg()->data_root.empty())
+            cmd += " --data-root '" + g->cfg()->data_root + "'";
+        int pid = startDaemon(root.string(), cmd);
+        if (pid > 0) {
+            repo.updateStatus(id, ServiceRepo::StRunning(), pid);
+            autoPid = pid;
+            logActionOn(*g->conn(), id, actor.uid, "auto-start", "pid=" + std::to_string(pid));
+            log::info("service auto-started: " + name + " pid=" + std::to_string(pid));
+        } else {
+            repo.updateStatus(id, ServiceRepo::StError(), 0);
+            logActionOn(*g->conn(), id, actor.uid, "error", "auto-start failed");
+        }
+    }
+
     json j;
     j["code"] = 0;
-    j["message"] = s.status == ServiceRepo::StApproved() ? "ok (auto-approved)"
-                                                         : "ok (pending approval)";
-    j["data"] = json{{"id", id}, {"status", s.status}};
+    j["message"] = s.status == ServiceRepo::StApproved()
+                       ? (autoPid > 0 ? "ok (auto-started)" : "ok (auto-start failed)")
+                       : "ok (pending approval)";
+    j["data"] = json{{"id", id}, {"status", s.status}, {"pid", autoPid}};
     return http::Response::ok(j.dump());
 }
 
@@ -382,6 +406,14 @@ http::Response ServiceHandler::list(const http::Request& req, Guard* g) {
     // 表未创建/无数据时不视为错误：返回空列表（尚未上传任何服务）
     json arr = json::array();
     for (auto& s : all) {
+        // 进程存活校验：DB 说 running 但实际进程已死 -> 标记 stopped
+        if (s.status == ServiceRepo::StRunning() && !pidAlive(s.run_pid)) {
+            repo.updateStatus(s.id, ServiceRepo::StStopped(), 0);
+            s.status = ServiceRepo::StStopped();
+            s.run_pid = 0;
+            log::info("service " + s.name + " detected dead (pid=" +
+                      std::to_string(s.run_pid) + "), marked stopped");
+        }
         // 4 级：只看自己的 + 已批准/运行中的
         if (!g->isSuperAdmin(actor) && actor.main_level == 4) {
             if (s.uploader_id != actor.uid &&
@@ -422,16 +454,42 @@ http::Response ServiceHandler::approve(const http::Request& req, Guard* g) {
         return guardErr(500, 500, "db failed");
     logActionOn(*g->conn(), id, actor.uid, "approve", "approved by " + actor.account);
     log::info("service approved: " + s->name);
+
+    // 批准后自动作为守护进程启动
+    fs::path root = servicesRoot(*g->cfg());
+    std::string cmd = s->exec_cmd;
+    if (cmd.find("--data-root") == std::string::npos && !g->cfg()->data_root.empty())
+        cmd += " --data-root '" + g->cfg()->data_root + "'";
+    int pid = startDaemon(root.string(), cmd);
+    if (pid > 0) {
+        repo.updateStatus(id, ServiceRepo::StRunning(), pid);
+        logActionOn(*g->conn(), id, actor.uid, "auto-start", "pid=" + std::to_string(pid));
+        log::info("service auto-started after approval: " + s->name);
+    } else {
+        repo.updateStatus(id, ServiceRepo::StError(), 0);
+        logActionOn(*g->conn(), id, actor.uid, "error", "auto-start after approval failed");
+    }
+
     json j;
     j["code"] = 0;
-    j["message"] = "ok";
-    j["data"] = nullptr;
+    j["message"] = pid > 0 ? "ok (auto-started)" : "ok (auto-start failed)";
+    j["data"] = json{{"pid", pid}};
     return http::Response::ok(j.dump());
 }
 
 namespace {
 
-// 在后台启动一个命令，返回其 PID；失败返回 -1
+// 进程是否存活：通过 kill(pid, 0) 探测，不发送信号
+bool pidAlive(int pid) {
+#if defined(__linux__)
+    if (pid <= 0) return false;
+    return ::kill(pid, 0) == 0;
+#else
+    (void)pid;
+    return false;
+#endif
+}
+
 int startDaemon(const std::string& workDir, const std::string& cmd) {
 #if defined(__linux__)
     std::string full = "cd '" + workDir + "' && setsid nohup " + cmd + " >/dev/null 2>&1 & echo $!";
@@ -616,6 +674,95 @@ http::Response ServiceHandler::systemServices(const http::Request& req, Guard* g
     json j;
     j["code"] = 0; j["message"] = "ok"; j["data"] = arr;
     return http::Response::ok(j.dump());
+}
+
+// 替换服务文件：停旧进程 -> 写新文件 -> 重启守护
+http::Response ServiceHandler::replace(const http::Request& req, Guard* g) {
+    Actor actor;
+    if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
+    if (!g->isSuperAdmin(actor) && !g->requireLevel(actor, 5))
+        return guardErr(403, 403, "替换服务需 5 级及以上权限");
+    int64_t id = pathServiceId(req.pathOnly);
+    if (id <= 0) return guardErr(400, 400, "bad id");
+    if (req.body.empty()) return guardErr(400, 400, "file content required");
+
+    ServiceRepo repo(*g->conn());
+    auto s = repo.findById(id);
+    if (!s) return guardErr(404, 404, "not found");
+
+    // 1. 停止旧进程（如果还在跑）
+    if (s->status == ServiceRepo::StRunning() && pidAlive(s->run_pid)) {
+        stopDaemon(s->run_pid);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+
+    // 2. 写新文件（覆盖原落盘文件）
+    fs::path root = servicesRoot(*g->cfg());
+    fs::path dest = root / s->file_key;
+    {
+        std::ofstream out(dest, std::ios::binary | std::ios::trunc);
+        out.write(req.body.data(), (std::streamsize)req.body.size());
+        if (!out) {
+            return guardErr(500, 500, "file write failed");
+        }
+    }
+#if defined(__linux__)
+    ::chmod(dest.c_str(), 0755);
+#endif
+
+    // 3. 重启守护进程
+    std::string cmd = s->exec_cmd;
+    if (cmd.find("--data-root") == std::string::npos && !g->cfg()->data_root.empty())
+        cmd += " --data-root '" + g->cfg()->data_root + "'";
+    int pid = startDaemon(root.string(), cmd);
+    if (pid > 0) {
+        repo.updateStatus(id, ServiceRepo::StRunning(), pid);
+        logActionOn(*g->conn(), id, actor.uid, "replace", "replaced, new pid=" + std::to_string(pid));
+        log::info("service replaced: " + s->name + " new pid=" + std::to_string(pid));
+        json j;
+        j["code"] = 0; j["message"] = "ok";
+        j["data"] = json{{"pid", pid}};
+        return http::Response::ok(j.dump());
+    } else {
+        repo.updateStatus(id, ServiceRepo::StError(), 0);
+        logActionOn(*g->conn(), id, actor.uid, "error", "replace restart failed");
+        return guardErr(500, 500, "替换后启动失败");
+    }
+}
+
+// main_server 启动时自动拉起所有已批准的守护进程（服务器重启后自动恢复）
+void ServiceHandler::bootRecovery(db::Conn& conn, const Config& cfg) {
+#if defined(__linux__)
+    log::info("bootRecovery: checking approved services...");
+    ServiceRepo repo(conn);
+    auto all = repo.listAll();
+    for (auto& s : all) {
+        // 只恢复已批准或运行中的服务
+        if (s.status != ServiceRepo::StApproved() && s.status != ServiceRepo::StRunning())
+            continue;
+        // 进程还活着就不用动
+        if (s.status == ServiceRepo::StRunning() && pidAlive(s.run_pid)) {
+            log::info("bootRecovery: " + s.name + " already running (pid=" +
+                      std::to_string(s.run_pid) + ")");
+            continue;
+        }
+        // 进程已死或未启动：重新拉起
+        fs::path root = servicesRoot(cfg);
+        std::string cmd = s.exec_cmd;
+        if (cmd.find("--data-root") == std::string::npos && !cfg.data_root.empty())
+            cmd += " --data-root '" + cfg.data_root + "'";
+        int pid = startDaemon(root.string(), cmd);
+        if (pid > 0) {
+            repo.updateStatus(s.id, ServiceRepo::StRunning(), pid);
+            log::info("bootRecovery: started " + s.name + " pid=" + std::to_string(pid));
+        } else {
+            repo.updateStatus(s.id, ServiceRepo::StError(), 0);
+            log::error("bootRecovery: failed to start " + s.name);
+        }
+    }
+#else
+    (void)conn; (void)cfg;
+#endif
 }
 
 }  // namespace evwang

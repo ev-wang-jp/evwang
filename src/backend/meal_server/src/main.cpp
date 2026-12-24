@@ -75,7 +75,7 @@ int run(int port, const std::string& bind, const std::string& dataRoot,
 
     std::string resRoot = mealRes;
     if (resRoot.empty()) {
-        resRoot = (dataRoot.empty() ? "res/meal" : (dataRoot + "/res/meal"));
+        resRoot = dbDir;  // 餐饮所有资源统一放 db/meal/ 下（图片 + 菜谱 + 数据库表）
     }
     ensureResDir(resRoot);
     std::cout << "meal_server: resRoot = " << resRoot << "\n";
@@ -83,7 +83,9 @@ int run(int port, const std::string& bind, const std::string& dataRoot,
     std::unique_ptr<auth::Jwt> jwt;
     if (!jwtSecret.empty())
         jwt = std::make_unique<auth::Jwt>(jwtSecret);
-    MealHandler::init(jwt.get(), resRoot);
+    // 菜谱数据 cookbook.md 与数据库表、图片同放 db/meal/ 下，一个目录管完
+    std::string cookbookPath = resRoot + "/cookbook.md";
+    MealHandler::init(jwt.get(), resRoot, cookbookPath);
 
     http::Router router;
     MealHandler::registerRoutes(router);
@@ -95,7 +97,7 @@ int run(int port, const std::string& bind, const std::string& dataRoot,
     gateway.addSite(bind, port, std::move(router));
 
     log::info("meal_server listening on " + bind + ":" + std::to_string(port)
-              + " (db=" + dbDir + ", res=" + resRoot + ")");
+              + " (db=" + dbDir + ", res=" + resRoot + ", cookbook=" + cookbookPath + ")");
     std::thread srv([&]() { gateway.run(); });
 
     while (!g_stop) std::this_thread::sleep_for(std::chrono::seconds(1));

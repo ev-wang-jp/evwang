@@ -191,6 +191,10 @@ export const stopService = (id) =>
   http.post(`/services/${id}/stop`).then((r) => r.data.data)
 export const deleteService = (id) =>
   http.delete(`/services/${id}`).then((r) => r.data.data)
+export const replaceService = (id, file) =>
+  http.post(`/services/${id}/replace`, file, {
+    headers: { 'Content-Type': 'application/octet-stream' }
+  }).then((r) => r.data.data)
 
 // ===== 部门 =====
 export const listDepartments = () =>
@@ -251,6 +255,16 @@ export const addProjectMember = (id, account) =>
   http.post(`/projects/${id}/members`, { account }).then((r) => r.data.data)
 export const removeProjectMember = (id, account) =>
   http.delete(`/projects/${id}/members`, { data: { account } }).then((r) => r.data.data)
+
+// 项目附件：上传主页 MD 文档 / 安装包（直接以二进制 body 提交）
+export const uploadProjectDoc = (id, file) =>
+  http.post(`/projects/${id}/doc`, file, {
+    headers: { 'Content-Type': 'application/octet-stream' }
+  }).then((r) => r.data.data)
+export const uploadProjectPkg = (id, file) =>
+  http.post(`/projects/${id}/pkg`, file, {
+    headers: { 'Content-Type': 'application/octet-stream' }
+  }).then((r) => r.data.data)
 
 // ===== 获客查询 Agent：抖音/快手/B站/小红书 关键词搜视频→筛时间窗→拉评论→命中意向词收录 =====
 export const leadCreateTask = (payload) =>
