@@ -1,4 +1,4 @@
-# kernel_wdb_build.ps1
+﻿# kernel_wdb_build.ps1
 # W 调试器构建脚本（Windows PowerShell）
 #
 # Usage:
@@ -6,9 +6,12 @@
 #
 # Dependency:
 #   output/kernel/wlang_bootstrap.exe   (run kernel_assemble_build.ps1 first)
+#   cl.exe (MSVC) 或 gcc (MinGW)         用于编译 shim/debug_shim_win.c
 #
 # Flow:
-#   compile src/kernel/wdb/src/main.w -> output/kernel/wdb/wdb.exe
+#   1. wlang 编译 src/kernel/wdb/src/main.w -> wdb.obj
+#   2. cl 编译 shim/debug_shim_win.c -> debug_shim_win.obj
+#   3. link wdb.obj + debug_shim_win.obj -> wdb.exe
 #
 # Final artifact:
 #   output/kernel/wdb/wdb.exe
@@ -40,25 +43,43 @@ if (-not (Test-Path $WLANG)) {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$SrcDir = "$ProjectRoot\src\kernel\wdb\src"
-$SrcMain = "$SrcDir\main.w"
-$OutExe  = "$OutDir\wdb.exe"
+$SrcDir    = "$ProjectRoot\src\kernel\wdb\src"
+$ShimDir   = "$ProjectRoot\src\kernel\wdb\shim"
+$SrcMain   = "$SrcDir\main.w"
+$ShimC     = "$ShimDir\debug_shim_win.c"
+$WdbObj    = "$OutDir\wdb.obj"
+$ShimObj   = "$OutDir\debug_shim_win.obj"
+$OutExe    = "$OutDir\wdb.exe"
 
 if (-not (Test-Path $SrcMain)) {
     Write-Host "error: missing source: $SrcMain" -ForegroundColor Red
     exit 1
 }
+if (-not (Test-Path $ShimC)) {
+    Write-Host "error: missing shim: $ShimC" -ForegroundColor Red
+    exit 1
+}
 
-# import resolution is CWD-based; cd to src/kernel/wdb/src so std.* modules resolve
-Write-Host "==> compile wdb -> wdb.exe"
+# --- 1. wlang 编译 W 代码 -> wdb.obj ---
+Write-Host "==> [1/3] wlang compile main.w -> wdb.obj"
 Push-Location $SrcDir
 try {
-    & $WLANG "$SrcMain" -o $OutExe
-    if ($LASTEXITCODE -ne 0) { throw "compile wdb failed (exit code $LASTEXITCODE)" }
+    & $WLANG "$SrcMain" -c -o $WdbObj
+    if ($LASTEXITCODE -ne 0) { throw "wlang compile failed (exit $LASTEXITCODE)" }
 }
 finally {
     Pop-Location
 }
+
+# --- 2. cl 编译 Win32 shim ---
+Write-Host "==> [2/3] cl compile debug_shim_win.c -> debug_shim_win.obj"
+& cl.exe /nologo /c /O2 /Fo"$ShimObj" $ShimC
+if ($LASTEXITCODE -ne 0) { throw "cl compile shim failed (exit $LASTEXITCODE)" }
+
+# --- 3. 链接 ---
+Write-Host "==> [3/3] link wdb.obj + debug_shim_win.obj -> wdb.exe"
+& link.exe /nologo /OUT:"$OutExe" $WdbObj $ShimObj kernel32.lib
+if ($LASTEXITCODE -ne 0) { throw "link failed (exit $LASTEXITCODE)" }
 
 Write-Host ""
 Write-Host "==> done:"

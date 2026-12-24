@@ -1,4 +1,4 @@
-# EVANG 项目总览
+﻿# EVANG 项目总览
 
 一体化协作与研发平台：后端（`main_server`，C++20）提供统一网络入口与全业务 API，
 独立股票行情（`stock_server`）、语言学习（`language_server`）与餐品（`meal_server`）服务从主服务摘出单独部署，
@@ -62,7 +62,7 @@ src/
 
 - **kernel/wdb**：CDB 对标调试器，W 语言实现、跨平台（Win32 Debug API / Linux ptrace
   下沉到 C shim，W 层不感知平台）。命令集对标 CDB（bp/u/r/db/g/t/k/x 全套 40+ 命令）。
-  W 层逻辑已闭环，待 shim 实现后即可编译运行。
+  W 层 + 双平台 shim（Win32/Linux）均已实现，编译器就绪后即可编译运行。
 
 - **kernel/wit**：纯 W 实现的分布式版本控制系统，对象格式与 git 兼容（SHA1 内容寻址
   + zlib 压缩对象），远程互操作走 HTTP smart protocol。当前本地闭环（init/add/commit/log/
@@ -100,7 +100,7 @@ output/
 | `front_leadapp_build.sh` | 获客 Agent 打包（Electron：源码 + 模板 + 静态） | `output/frontend/leadapp/` |
 | `kernel_assemble_build.ps1` | W 编译器自举构建（Windows：cmake 种子 -> parser.w 自举） | `output/kernel/wlang_bootstrap.exe` |
 | `kernel_os_build.ps1` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
-| `kernel_wdb_build.ps1` | W 调试器编译 | `output/kernel/wdb/wdb.exe` |
+| `kernel_wdb_build.ps1` / `.sh` | W 调试器编译（Win/Linux） | `output/kernel/wdb/wdb(.exe)` |
 | `kernel_wit_build.ps1` | W 版 git 编译 | `output/kernel/wit/wit.exe` |
 | `config.example.conf` | 后端配置模板（安装时 sed 生成） | — |
 

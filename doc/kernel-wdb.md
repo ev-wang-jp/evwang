@@ -1,4 +1,4 @@
-# wdb -- W 语言调试器
+﻿# wdb -- W 语言调试器
 
 wdb 是 **CDB (Console Debugger)** 的 W 语言实现，用 W 语言编写、调试 W 语言编译的
 原生程序。命令集与交互行为对标 WinDbg/CDB（`bp/u/r/db/g/t/k/x` 全套），
@@ -24,13 +24,10 @@ src/kernel/wdb/
 │   ├── symbol.w        ← 运行时符号表（注册/查找/末尾 * 通配列出）
 │   ├── stack.w         ← 调用栈回溯（RBP 帧链 + 符号化，k/kb/kp/kv 四变体）
 │   └── flags.w         ← EFLAGS 标志位解析（rfl 命令）
-├── shim/               ← 平台后端 C 实现（按平台选择链接，待实现）
+├── shim/               ← 平台后端 C 实现（按平台选择链接，已实现）
 │   ├── debug_shim_win.c    # Win32 Debug API（CreateProcess/WaitForDebugEvent/RPM/WPM/GetThreadContext）
-│   └── debug_shim_linux.c   # Linux ptrace（fork+execve+TRACEME/waitpid/PEEKTEXT/GETREGS）
-├── build.ps1           ← 构建脚本（基于 $PSScriptRoot 相对路径，可在任意目录运行）
-├── README.md           ← 简版说明
-└── PROGRESS.md         ← 开发进度
-```
+│   └── debug_shim_linux.c   # Linux ptrace（fork+execve+TRACEME/waitpid/PEEKDATA/GETREGS）
+└── (构建脚本见 script/kernel/kernel_wdb_build.{ps1,sh})
 
 ---
 
@@ -228,14 +225,15 @@ wdb 的 `lm` 命令据此列出模块名、范围、入口地址，对标 CDB `l
 
 ```bash
 # Windows (PowerShell)
-powershell -ExecutionPolicy Bypass -File src/kernel/wdb/build.ps1
+powershell -ExecutionPolicy Bypass -File script/kernel/kernel_wdb_build.ps1
 
-# 产物：output/kernel/wdb.exe（由 wlang 编译 10 个 .w 源文件合并而成）
+# Linux (bash)
+bash script/kernel/kernel_wdb_build.sh
 ```
 
-- `build.ps1` 基于 `$PSScriptRoot` 推导 wlang 编译器路径，可在任意目录运行。
-- 编译命令：`wdb/src/*.w` 经 import 文本级内联合并为单一模块，wlang 编译为原生 PE。
-- 平台 shim 暂未链接，当前 W 层代码含 `@extern` 声明待 shim 实现后绑定。
+- 构建脚本自动按平台选择链接对应 shim（win -> debug_shim_win.c，linux -> debug_shim_linux.c）。
+- W 层 10 个 .w 源文件经 wlang 编译为目标文件，shim 经 gcc/cl 编译为目标文件，链接为原生可执行文件。
+- 依赖：先运行 `kernel_assemble_build.{ps1,sh}` 产出 `wlang_bootstrap` 编译器。
 
 ---
 
@@ -268,16 +266,14 @@ wdb> q
 | 符号表 | `src/kernel/wdb/src/symbol.w` |
 | 栈回溯 | `src/kernel/wdb/src/stack.w` |
 | 标志位 | `src/kernel/wdb/src/flags.w` |
-| 平台 shim（待实现） | `src/kernel/wdb/shim/debug_shim_win.c` / `debug_shim_linux.c` |
+| 平台 shim（已实现） | `src/kernel/wdb/shim/debug_shim_win.c` / `debug_shim_linux.c` |
 | W 语言编译器（依赖） | `src/kernel/compiler/`，文档见 [kernel-assemble.md](kernel-assemble.md) |
 
 ---
 
-## 未完成（平台绑定侧，W 层逻辑已闭环）
+## 未完成（待编译器支持）
 
-- [ ] `shim/debug_shim_win.c`：Win32 后端（CreateProcess+DEBUG_ONLY_THIS_PROCESS / WaitForDebugEvent / ContinueDebugEvent / RPM / WPM / GetThreadContext / SetThreadContext）
-- [ ] `shim/debug_shim_linux.c`：Linux 后端（fork+execve+PTRACE_TRACEME / waitpid / ptrace(CONT/SINGLESTEP) / PEEKDATA/POKEDATA / GETREGS/SETREGS）
-- [ ] 构建脚本按平台选择链接对应 shim
 - [ ] 源码级断点（依赖编译器 P1 行号映射）
 - [ ] 符号表自动解析（依赖编译器 P0 `.sym` 输出）
-- [ ] 硬件数据断点 DR0-DR3（依赖 shim 的调试寄存器访问）
+- [ ] 硬件数据断点 DR0-DR3（依赖 shim 调试寄存器扩展）
+
