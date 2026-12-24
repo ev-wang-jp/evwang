@@ -80,6 +80,20 @@ mkdir -p "$ROOT"/{bin,web,config,logs,services} \
          "$ROOT"/db/{main,stock,lang,meal} \
          "$ROOT"/res/{files,videos,softwares,showcases,meal/{ingredients,seasonings,dishes}}
 
+# ---- 3.1 同步餐饮资源 ----
+# 所有餐饮数据（图片 + 菜谱）统一放 <data_root>/db/meal/ 下，与数据库表同目录，
+# 备份/迁移时打包一个 db/meal/ 就完整带走。
+SRC_MEAL="$PROJECT_ROOT/res/meal"
+if [ -d "$SRC_MEAL" ]; then
+  echo "==> 同步餐饮资源 -> $ROOT/db/meal/"
+  [ -d "$SRC_MEAL/ingredients" ] && cp -r "$SRC_MEAL/ingredients" "$ROOT/db/meal/"
+  [ -d "$SRC_MEAL/seasonings" ] && cp -r "$SRC_MEAL/seasonings" "$ROOT/db/meal/"
+  [ -d "$SRC_MEAL/dishes" ] && cp -r "$SRC_MEAL/dishes" "$ROOT/db/meal/"
+  [ -f "$SRC_MEAL/cookbook.md" ] && cp "$SRC_MEAL/cookbook.md" "$ROOT/db/meal/"
+else
+  echo "  提示: 未找到 $SRC_MEAL，跳过餐饮资源同步"
+fi
+
 # ---- 4. 装主服务二进制 ----
 echo "==> 安装主服务 -> $ROOT/bin/main_server"
 install -m 0755 "$BIN_SRC" "$ROOT/bin/main_server"

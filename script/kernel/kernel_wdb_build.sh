@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # kernel_wdb_build.sh
 # W 调试器构建脚本（Linux）
 #
