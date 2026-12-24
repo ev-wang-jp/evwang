@@ -25,6 +25,13 @@ public:
     bool threadMode_ = false;
     bool exceptMode_ = false;
 
+    // -g 调试元数据：函数符号表 + 行号映射（wdb 消费）
+    bool debugInfo_ = false;
+    struct FnSym { std::string name; std::string label; int defLine; };
+    struct LineRec { std::string fnLabel; int srcLine; uint32_t textOff; };
+    const std::vector<FnSym>& fnSyms() const { return fnSyms_; }
+    const std::vector<LineRec>& lineRecs() const { return lineRecs_; }
+
 private:
     bool win64_ = true;
     std::string err_;
@@ -38,6 +45,9 @@ private:
     int nextLocalOff_ = 0;
     bool curFnUnsigned_ = false;
     std::vector<std::pair<std::string,std::string>> loopLabels_;
+    std::vector<FnSym> fnSyms_;
+    std::vector<LineRec> lineRecs_;
+    int lastLineRec_ = -1;
 
     std::vector<std::pair<std::string, std::string>> stringLits_;
     std::string intFmt_;

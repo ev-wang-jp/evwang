@@ -142,6 +142,7 @@ void Codegen::genFn(FnDecl& fn) {
     }
 
     em->defineLabel(labelOf(fn.name));
+    if (debugInfo_) { fnSyms_.push_back({fn.name, labelOf(fn.name), fn.line}); lastLineRec_ = -1; }
     em->emitPush(RBP);
     em->emitMovRegReg(RBP, RSP);
 
@@ -208,6 +209,10 @@ void Codegen::genStmt(Stmt* s) {
     if (!s) return;
     if (s->line > 0) {
         em->emitComment(".line " + std::to_string(s->line));
+        if (debugInfo_ && s->line != lastLineRec_) {
+            lineRecs_.push_back({labelOf(curFn_), s->line, em->currentPC()});
+            lastLineRec_ = s->line;
+        }
     }
     switch (s->kind) {
         case StmtKind::Block: {

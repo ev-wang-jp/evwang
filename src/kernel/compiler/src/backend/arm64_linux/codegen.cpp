@@ -278,11 +278,22 @@ void A64Codegen::genStmt(Stmt* s) {
         break;
     }
     case StmtKind::GcStmt:
-        em->emitComment("gc: not implemented on arm64 (requires inline runtime)");
+        if (s->gcSub == Stmt::Collect) {
+            em->emitBl("w_gc_collect");
+        } else if (s->gcExpr) {
+            genExpr(s->gcExpr.get());
+        }
         break;
-    case StmtKind::ChanSendStmt:
-        em->emitComment("chan send: not implemented on arm64");
+    case StmtKind::ChanSendStmt: {
+        em->emitComment("chan send (val->X0, chan->X1, w_chan_send)");
+        if (s->sendChan) genExpr(s->sendChan.get());
+        em->emitMovReg(A64Emitter::X9, A64Emitter::X0);
+        if (s->sendValue) genExpr(s->sendValue.get());
+        em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+        em->emitMovReg(A64Emitter::X0, A64Emitter::X9);
+        em->emitBl("w_chan_send");
         break;
+    }
     case StmtKind::GoStmt: {
         em->emitMovImm(A64Emitter::X0, 0);
         em->emitStrReg(A64Emitter::X0, A64Emitter::SP, -16);
@@ -294,14 +305,49 @@ void A64Codegen::genStmt(Stmt* s) {
         break;
     }
     case StmtKind::MutexStmt:
-        em->emitComment("mutex: not implemented on arm64");
-        break;
     case StmtKind::WgStmt:
-        em->emitComment("waitgroup: not implemented on arm64");
+        em->emitComment("mutex/wg: no-op in single-threaded mode");
         break;
-    case StmtKind::SelectStmt:
-        em->emitComment("select: not implemented on arm64");
+    case StmtKind::SelectStmt: {
+        em->emitComment("select (poll chan_try)");
+        std::string lEnd = freshLabel("select_end");
+        std::string lRetry = freshLabel("select_retry");
+        std::vector<std::string> caseLabels;
+        for (size_t i = 0; i < s->selectBodies.size(); i++) caseLabels.push_back(freshLabel("select_case"));
+        em->defineLabel(lRetry);
+        for (size_t i = 0; i < s->selectBodies.size(); i++) {
+            if (s->selectRecvChans[i]) {
+                genExpr(s->selectRecvChans[i].get());
+                em->emitBl("w_chan_recv_try");
+                em->emitCmpImm(A64Emitter::X0, 0);
+                em->emitBne(caseLabels[i]);
+            } else if (s->selectSendChans[i]) {
+                genExpr(s->selectSendChans[i].get());
+                em->emitMovReg(A64Emitter::X9, A64Emitter::X0);
+                if (s->selectSendValues[i]) genExpr(s->selectSendValues[i].get());
+                else em->emitMovImm(A64Emitter::X0, 0);
+                em->emitMovReg(A64Emitter::X1, A64Emitter::X0);
+                em->emitMovReg(A64Emitter::X0, A64Emitter::X9);
+                em->emitBl("w_chan_send_try");
+                em->emitCmpImm(A64Emitter::X0, 0);
+                em->emitBne(caseLabels[i]);
+            }
+        }
+        if (s->selectDefault) {
+            genStmt(s->selectDefault.get());
+        } else {
+            em->emitComment("select retry (busy-wait, pending nanosleep)");
+            em->emitB(lRetry);
+        }
+        em->emitB(lEnd);
+        for (size_t i = 0; i < s->selectBodies.size(); i++) {
+            em->defineLabel(caseLabels[i]);
+            genStmt(s->selectBodies[i].get());
+            em->emitB(lEnd);
+        }
+        em->defineLabel(lEnd);
         break;
+    }
     case StmtKind::AtomicStmt: {
         if (s->atomicSub == Stmt::FetchAdd) {
             genExpr(s->atomicPtr.get());
@@ -485,26 +531,34 @@ void A64Codegen::genExpr(Expr* e) {
         em->emitBl(labelOf(e->member));
         break;
     }
-    case ExprKind::GcNew:
-        em->emitComment("gc new: not implemented on arm64");
-        em->emitMovImm(A64Emitter::X0, 0);
+    case ExprKind::GcNew: {
+        int sz = e->allocType.size();
+        if (sz <= 0) sz = 8;
+        em->emitMovImm(A64Emitter::X0, (uint64_t)sz);
+        em->emitBl("w_gc_alloc");
         break;
-    case ExprKind::StackNew:
-        em->emitComment("stack new: not implemented on arm64");
-        em->emitMovImm(A64Emitter::X0, 0);
+    }
+    case ExprKind::StackNew: {
+        int sz = e->allocType.size();
+        if (sz <= 0) sz = 8;
+        em->emitSubImm(A64Emitter::SP, A64Emitter::SP, sz);
+        em->emitMovReg(A64Emitter::X0, A64Emitter::SP);
         break;
+    }
     case ExprKind::ChanMake:
-        em->emitComment("chan make: not implemented on arm64");
-        em->emitMovImm(A64Emitter::X0, 0);
+        em->emitBl("w_chan_make");
         break;
-    case ExprKind::ChanRecv:
-        em->emitComment("chan recv: not implemented on arm64");
-        em->emitMovImm(A64Emitter::X0, 0);
+    case ExprKind::ChanRecv: {
+        if (e->recvChan) genExpr(e->recvChan.get());
+        em->emitBl("w_chan_recv");
         break;
-    case ExprKind::GoCall:
-        em->emitComment("go call: not implemented on arm64");
-        em->emitMovImm(A64Emitter::X0, 0);
+    }
+    case ExprKind::GoCall: {
+        em->emitComment("go call (simplified: direct call)");
+        for (auto& arg : e->goArgs) genExpr(arg.get());
+        em->emitBl(e->goCallee);
         break;
+    }
     default:
         em->emitMovImm(A64Emitter::X0, 0);
         break;

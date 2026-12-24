@@ -177,6 +177,7 @@ static void usage() {
     std::cout << "\noptions:\n";
     std::cout << "  -o <path>    specify output file path\n";
     std::cout << "  -dump-toks   dump lexer tokens (debug)\n";
+    std::cout << "  -g           emit .sym/.line/.meta debug info (for wdb)\n";
     std::cout << "  -platform    [DEPRECATED] kept for compat; use -target\n";
 }
 
@@ -186,6 +187,7 @@ int main(int argc, char** argv) {
     std::string input, output;
     std::string target = "";
     bool emitC = false, dumpToks = false, dumpAsm = false;
+    bool debugInfo = false;
     bool safeMode = false, threadMode = false, exceptMode = false;
 #ifdef _WIN32
     target = "x86_64-win";
@@ -207,6 +209,7 @@ int main(int argc, char** argv) {
         else if (args[i] == "-safe") safeMode = true;
         else if (args[i] == "-thread") threadMode = true;
         else if (args[i] == "-except") exceptMode = true;
+        else if (args[i] == "-g") debugInfo = true;
         else if (input.empty()) input = args[i];
         else { usage(); return 2; }
     }
@@ -341,6 +344,7 @@ int main(int argc, char** argv) {
     cg.safeMode_ = safeMode;
     cg.threadMode_ = threadMode;
     cg.exceptMode_ = exceptMode;
+    cg.debugInfo_ = debugInfo;
     McEmitter emitter;
     if (dumpAsm) emitter.setAsmDebug(true);
     std::string nerr;
@@ -367,6 +371,49 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (debugInfo) {
+        const uint64_t imageBase = 0x140000000ULL;
+        uint32_t textVa = 0;
+        for (auto& s : emitter.sections()) if (s.name == ".text") textVa = s.va;
+        {
+            std::ofstream f(exe + ".sym");
+            for (auto& fs : cg.fnSyms()) {
+                uint64_t va = imageBase + emitter.getLabelVA(fs.label);
+                char buf[128];
+                sprintf(buf, "%s 0x%llX\n", fs.name.c_str(), va);
+                f << buf;
+            }
+        }
+        {
+            std::ofstream f(exe + ".line");
+            auto& recs = cg.lineRecs();
+            for (size_t i = 0; i < recs.size(); i++) {
+                uint64_t startVa = imageBase + (uint64_t)(textVa + recs[i].textOff);
+                uint64_t endVa = (i + 1 < recs.size() && recs[i+1].fnLabel == recs[i].fnLabel)
+                               ? imageBase + (uint64_t)(textVa + recs[i+1].textOff)
+                               : startVa + 1;
+                char buf[160];
+                sprintf(buf, "%s %d 0x%llX..0x%llX\n", recs[i].fnLabel.c_str(), recs[i].srcLine, startVa, endVa);
+                f << buf;
+            }
+        }
+        {
+            std::ofstream f(exe + ".meta");
+            char buf[160];
+            sprintf(buf, "image_base 0x%llX\n", imageBase);
+            f << buf;
+            for (auto& s : emitter.sections()) {
+                if (s.bytes.empty()) continue;
+                sprintf(buf, "section %s va=0x%X size=0x%X\n", s.name.c_str(), s.va, (uint32_t)s.bytes.size());
+                f << buf;
+            }
+            uint64_t entry = imageBase + emitter.getLabelVA("__entry");
+            if (entry == imageBase) entry = imageBase + emitter.getLabelVA("main");
+            sprintf(buf, "entry 0x%llX\n", entry);
+            f << buf;
+        }
+        std::cout << "debug info: " << exe << ".sym / .line / .meta\n";
+    }
     std::cout << "ok: " << exe << " (x86_64-win PE)\n";
     return 0;
 }
