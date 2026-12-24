@@ -29,6 +29,9 @@ struct HttpConfig {
     // 独立餐品服务（meal_server）监听端口，同上。
     int meal_port = 8002;
     std::string meal_target = "";
+    // 独立获客用量服务（lead_server）监听端口，同上。
+    int lead_port = 8004;
+    std::string lead_target = "";
 };
 
 struct SmtpConfig {

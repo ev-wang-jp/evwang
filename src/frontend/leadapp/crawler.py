@@ -31,6 +31,16 @@ def next_task_id():
     return task_counter
 
 
+# 意向分级：命中强意向词（直接询价/求购）为 hot，其余命中为 warm
+STRONG_INTENT_WORDS = {
+    '多少钱', '价格', '怎么联系', '怎么买', '购买', '报价',
+    '费用', '链接', '哪里买', '怎么获取', '如何购买',
+}
+
+def _intent_level(hit: str) -> str:
+    return 'hot' if hit in STRONG_INTENT_WORDS else 'warm'
+
+
 # ============ B站 WBI 签名 ============
 MIXIN_KEY_ENC_TAB = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
@@ -113,7 +123,7 @@ async def bilibili_search(session, keyword, hit_keywords, max_comments):
                     'comment_text': text,
                     'comment_time': time.strftime('%Y-%m-%d %H:%M', time.localtime(rep['ctime'])),
                     'matched_keyword': hit,
-                    'intent_level': 'hot' if hit else 'warm'
+                    'intent_level': _intent_level(hit)
                 })
         except Exception as e:
             print(f'[bilibili] comment error: {e}')
@@ -310,7 +320,7 @@ async def douyin_crawl(keyword, hit_keywords, max_comments):
                             'comment_user': c['user'],
                             'comment_text': c['text'],
                             'matched_keyword': hit,
-                            'intent_level': 'hot'
+                            'intent_level': _intent_level(hit)
                         })
             finally:
                 await cpage.close()
@@ -385,7 +395,7 @@ async def kuaishou_crawl(keyword, hit_keywords, max_comments):
                             'comment_user': c['user'],
                             'comment_text': c['text'],
                             'matched_keyword': hit,
-                            'intent_level': 'hot'
+                            'intent_level': _intent_level(hit)
                         })
             finally:
                 await cpage.close()
@@ -460,7 +470,7 @@ async def xiaohongshu_crawl(keyword, hit_keywords, max_comments):
                             'comment_user': c['user'],
                             'comment_text': c['text'],
                             'matched_keyword': hit,
-                            'intent_level': 'hot'
+                            'intent_level': _intent_level(hit)
                         })
             finally:
                 await cpage.close()

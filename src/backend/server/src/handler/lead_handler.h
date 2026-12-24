@@ -7,19 +7,11 @@
 namespace evwang {
 
 // 获客查询 Agent：从抖音/快手/B站/小红书按关键词搜索视频 → 筛选时间窗 → 逐帖拉评论 → 命中意向关键词收录
-// 权限：1 级及以上可创建/查询；4 级及以上可删除
+// 逻辑已摘到独立 leadapp 子服务（Python FastAPI + Playwright），主服务仅保留统一鉴权 + 路径透传
+// （把 /api/v1/leadgen/* 转发到 lead_target）。Authorization 头一并透传，leadapp 用同一 jwt_secret 自行校验。
 class LeadHandler {
 public:
     static void registerRoutes(http::Router& router, Guard* guard);
-
-    // 创建获客任务（关键词 + 平台 + 时间窗 + 命中词）
-    static http::Response createTask(const http::Request& req, Guard* g);
-    // 任务列表（含进度摘要）
-    static http::Response listTasks(const http::Request& req, Guard* g);
-    // 任务详情（含命中评论列表）
-    static http::Response taskDetail(const http::Request& req, Guard* g);
-    // 删除任务
-    static http::Response deleteTask(const http::Request& req, Guard* g);
 };
 
 }  // namespace evwang
