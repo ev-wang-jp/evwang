@@ -1,0 +1,142 @@
+#include <csignal>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <memory>
+#include <string>
+
+#include "auth/jwt.h"
+#include "db/engine.h"
+#include "http/router.h"
+#include "http/server.h"
+#include "llm_handler.h"
+#include "util/log.h"
+
+namespace evwang {
+
+namespace {
+std::atomic<bool> g_stop{false};
+void onSignal(int) { g_stop = true; }
+
+std::string readConfigValue(const std::string& configPath, const std::string& targetKey) {
+    std::ifstream in(configPath);
+    if (!in) return "";
+    std::string line;
+    while (std::getline(in, line)) {
+        size_t start = line.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) continue;
+        if (line[start] == '#') continue;
+        size_t eq = line.find('=', start);
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(start, eq - start);
+        key = key.substr(0, key.find_last_not_of(" \t\r\n") + 1);
+        if (key != targetKey) continue;
+        std::string val = line.substr(eq + 1);
+        val = val.substr(val.find_first_not_of(" \t\r\n"));
+        size_t end = val.find_last_not_of(" \t\r\n");
+        val = end == std::string::npos ? "" : val.substr(0, end + 1);
+        if (val.size() >= 2 && val.front() == '"' && val.back() == '"')
+            val = val.substr(1, val.size() - 2);
+        return val;
+    }
+    return "";
+}
+}  // namespace
+
+int run(int port, const std::string& bind, const std::string& dataRoot,
+        const std::string& jwtSecret) {
+    if (!dataRoot.empty()) log::init(dataRoot + "/logs", log::Level::Info);
+
+    const std::string dbDir = dataRoot.empty() ? "db/llm" : (dataRoot + "/db/llm");
+    if (!db::Engine::instance().open(dbDir)) {
+        std::cerr << "llm_server: open db failed: "
+                  << db::Engine::instance().err() << "\n";
+        return 1;
+    }
+
+    std::unique_ptr<auth::Jwt> jwt;
+    if (!jwtSecret.empty())
+        jwt = std::make_unique<auth::Jwt>(jwtSecret);
+    LlmHandler::init(jwt.get());
+
+    http::Router router;
+    LlmHandler::registerRoutes(router);
+
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+
+    http::Gateway gateway;
+    gateway.addSite(bind, port, std::move(router));
+
+    log::info("llm_server listening on " + bind + ":" + std::to_string(port)
+              + " (db=" + dbDir + ")");
+    std::thread srv([&]() { gateway.run(); });
+
+    while (!g_stop) std::this_thread::sleep_for(std::chrono::seconds(1));
+    gateway.stop();
+    if (srv.joinable()) srv.join();
+    db::Engine::instance().persistAll();
+    log::info("llm_server stopped");
+    return 0;
+}
+
+}  // namespace evwang
+
+int main(int argc, char** argv) {
+    int port = 8005;
+    bool portSet = false;
+    std::string bind = "0.0.0.0";
+    std::string dataRoot = "/home/user/data";
+    std::string jwtSecret;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string {
+            std::string v;
+            if (i + 1 < argc) v = argv[++i];
+            return v;
+        };
+        if (a == "--port") {
+            try { port = std::stoi(next()); portSet = true; } catch (...) {}
+        } else if (a == "--bind") {
+            bind = next();
+        } else if (a == "--data-root") {
+            dataRoot = next();
+        } else if (a == "--jwt-secret") {
+            jwtSecret = next();
+        } else if (a == "--help" || a == "-h") {
+            std::cout << "llm_server [--port 8005] [--bind 0.0.0.0]"
+                         " [--data-root /home/user/data] [--jwt-secret xxx]\n";
+            return 0;
+        }
+    }
+
+    if (!portSet) {
+        std::string cfg = dataRoot + "/config/config.conf";
+        std::string fromCfg = evwang::readConfigValue(cfg, "http.llm_port");
+        if (!fromCfg.empty()) {
+            try { port = std::stoi(fromCfg); } catch (...) {}
+        }
+    }
+    if (port <= 0 || port > 65535) {
+        std::cerr << "invalid port\n";
+        return 1;
+    }
+
+    if (jwtSecret.empty()) {
+        std::string cfg = dataRoot + "/config/config.conf";
+        std::string fromCfg = evwang::readConfigValue(cfg, "jwt_secret");
+        if (!fromCfg.empty()) {
+            jwtSecret = fromCfg;
+            std::cout << "llm_server: jwt_secret loaded from " << cfg << "\n";
+        } else {
+            std::cerr << "llm_server: WARNING: no --jwt-secret and no jwt_secret in "
+                      << cfg << "; auth disabled (all requests map to guest)\n";
+        }
+    }
+
+    return evwang::run(port, bind, dataRoot, jwtSecret);
+}

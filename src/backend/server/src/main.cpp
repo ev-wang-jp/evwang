@@ -25,6 +25,8 @@
 #include "handler/net_handler.h"
 #include "handler/project_handler.h"
 #include "handler/lead_handler.h"
+#include "handler/llm_handler.h"
+#include "handler/app_config_handler.h"
 #include "http/router.h"
 #include "http/server.h"
 #include "repository/network_repo.h"
@@ -315,6 +317,8 @@ int run(const std::string& configPath) {
     NetHandler::registerRoutes(router, &guard);
     ProjectHandler::registerRoutes(router, &guard);
     LeadHandler::registerRoutes(router, &guard);
+    LlmHandler::registerRoutes(router, &guard);
+    AppConfigHandler::registerRoutes(router, &guard);
 
     // 全局 CORS preflight
     router.add("OPTIONS", "/",

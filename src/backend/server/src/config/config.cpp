@@ -18,6 +18,8 @@ void Config::applyDefaults() {
         http.meal_target = "http://127.0.0.1:" + std::to_string(http.meal_port);
     if (http.lead_target.empty())
         http.lead_target = "http://127.0.0.1:" + std::to_string(http.lead_port);
+    if (http.llm_target.empty())
+        http.llm_target = "http://127.0.0.1:" + std::to_string(http.llm_port);
 }
 
 bool Config::load(const std::string& path) {
@@ -70,6 +72,8 @@ bool Config::load(const std::string& path) {
         else if (key == "http.meal_target") http.meal_target = val;
         else if (key == "http.lead_port") http.lead_port = std::stoi(val);
         else if (key == "http.lead_target") http.lead_target = val;
+        else if (key == "http.llm_port") http.llm_port = std::stoi(val);
+        else if (key == "http.llm_target") http.llm_target = val;
         else if (key == "smtp.bind") smtp.bind = val;
         else if (key == "smtp.port") smtp.port = std::stoi(val);
         else if (key == "smtp.enabled") smtp.enabled = (val == "true" || val == "1");

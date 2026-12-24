@@ -16,9 +16,13 @@ from crawler import (
 )
 
 # ============ 配置 ============
-# 默认走生产域名（与 C++ assistant 桌面端保持一致）
-# 本地开发可通过环境变量覆盖：$env:LEADAPP_BACKEND="http://127.0.0.1:8080"
+# 主服务地址（唯一对外入口，负责鉴权 + 透传 lead_server 用量接口）
+# 生产环境为网站域名（80/443），本地开发默认 127.0.0.1:8080
 BACKEND_URL = os.environ.get('LEADAPP_BACKEND', 'http://evwang.top')
+
+# DeepSeek 大模型调用走 llm_server 网关（密钥只存在服务端，前端不持有 key）
+# 前端只调主服务 /api/v1/llm/chat，主服务透传到 llm_server(8005)，再转发到上游 DeepSeek
+# source 标识 "leadapp" → llm_server 判断为免费（已在 lead_server 付过抓取额度）
 
 # ============ 颜色主题 ============
 BG = '#f5f6fa'
@@ -95,6 +99,73 @@ async def backend_consume(token: str, keyword: str, platforms: list):
                 return False, data.get('message', '用量不足')
     except Exception as e:
         return False, f'用量服务连接失败：{e}'
+
+
+async def analyze_leads_with_deepseek(token: str, leads: list):
+    """调 llm_server 网关从命中评论中提取结构化线索表格。
+    通过主服务 /api/v1/llm/chat 调用，主服务透传到 llm_server(8005)。
+    返回 (ok, rows)  rows = [{'user','contact','content'}, ...]
+    """
+    if not leads:
+        return True, []
+
+    # 构造评论清单
+    items = []
+    for i, l in enumerate(leads, 1):
+        items.append({
+            'id': i,
+            'platform': l.get('platform', ''),
+            'user': l.get('username') or l.get('user', ''),
+            'content': l.get('comment_text', ''),
+        })
+
+    prompt = (
+        "你是获客线索分析师。下面是从各大平台抓取到的潜在客户评论列表（JSON）。\n"
+        "请从中筛选出真正有价值的线索，提取以下字段，只输出 JSON 数组，不要任何解释或 markdown：\n"
+        "- user: 用户昵称\n"
+        "- contact: 联系方式（微信/QQ/手机号/邮箱等原文，没有则填空字符串）\n"
+        "- content: 评论原文（保留原文，不要改写）\n\n"
+        f"评论列表：\n{json.dumps(items, ensure_ascii=False)}\n\n"
+        "如果没有联系方式或无明确购买意向的评论，输出空数组 []。"
+    )
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f'{BACKEND_URL}/api/v1/llm/chat',
+                headers={
+                    'Authorization': f'Bearer {token}',
+                    'Content-Type': 'application/json',
+                },
+                json={
+                    'model': 'deepseek-chat',
+                    'source': 'leadapp',
+                    'temperature': 0.1,
+                    'messages': [{'role': 'user', 'content': prompt}],
+                },
+                timeout=aiohttp.ClientTimeout(total=60),
+            ) as r:
+                data = await r.json()
+                # llm_server 返回的是上游 DeepSeek 的原始响应
+                # 上游格式：{choices: [{message: {content: "..."}}]}
+                # 但主服务透传时包了一层 {code:0, data:...}，这里要兼容两种格式
+                if data.get('code') != 0:
+                    err = data.get('message', str(data))
+                    return False, f'AI 服务错误: {err}'
+
+                # 主服务透传模式下，data 就是上游响应体
+                upstream = data.get('data', data)
+                if 'choices' not in upstream:
+                    err = upstream.get('error', {}).get('message', str(upstream))
+                    return False, f'DeepSeek 错误: {err}'
+                content = upstream['choices'][0]['message']['content'].strip()
+                # 清理 markdown 包裹
+                if content.startswith('```'):
+                    content = content.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+                rows = json.loads(content)
+                return True, rows
+    except Exception as e:
+        return False, f'AI 调用失败: {e}'
 
 
 # ============ 自定义控件 ============
@@ -308,7 +379,7 @@ class LeadApp(tk.Tk):
                     activebackground=PRIMARY_HOVER, activeforeground='white',
                     cursor='hand2', command=self.start_crawl).pack(fill='x', padx=20, pady=25, ipady=8)
 
-        # 右侧日志区
+        # 右侧：上=日志，下=线索表格
         right = tk.Frame(self, bg=BG)
         right.pack(side='right', fill='both', expand=True)
 
@@ -317,9 +388,30 @@ class LeadApp(tk.Tk):
 
         self.status_text = scrolledtext.ScrolledText(right, font=('Consolas', 10),
                                                     bg=CARD, relief='flat',
-                                                    fg=TEXT, wrap='word')
-        self.status_text.pack(fill='both', expand=True, padx=20, pady=(0, 20))
+                                                    fg=TEXT, wrap='word', height=8)
+        self.status_text.pack(fill='x', padx=20, pady=(0, 10))
         self.status_text.config(state='disabled')
+
+        tk.Label(right, text='线索表格（DeepSeek 提取）', font=('Arial', 10, 'bold'),
+                 bg=BG, fg=MUTED).pack(anchor='w', padx=20, pady=(5, 5))
+
+        # 表格：用户 / 联系方式 / 内容
+        table_frame = tk.Frame(right, bg=CARD, relief='flat')
+        table_frame.pack(fill='both', expand=True, padx=20, pady=(0, 20))
+
+        cols = ('user', 'contact', 'content')
+        self.tree = ttk.Treeview(table_frame, columns=cols, show='headings')
+        self.tree.heading('user', text='用户')
+        self.tree.heading('contact', text='联系方式')
+        self.tree.heading('content', text='内容')
+        self.tree.column('user', width=120, minwidth=80)
+        self.tree.column('contact', width=150, minwidth=100)
+        self.tree.column('content', width=320, minwidth=150)
+
+        vsb = ttk.Scrollbar(table_frame, orient='vertical', command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vsb.set)
+        self.tree.pack(side='left', fill='both', expand=True)
+        vsb.pack(side='right', fill='y')
 
     def start_crawl(self):
         keyword = self.keyword_entry.get().strip()
@@ -366,14 +458,39 @@ class LeadApp(tk.Tk):
                     leads.extend(ls)
                     self.after(0, lambda p=p, v=len(vids), l=len(ls): self.log(f'{p}: 扫描 {v} 视频, 命中 {l} 条'))
 
-            self.after(0, lambda: self.log(f'\n=== 完成 ==='))
+            self.after(0, lambda: self.log(f'\n=== 抓取完成 ==='))
             self.after(0, lambda: self.log(f'总扫描: {scanned} 视频, 总命中: {len(leads)} 条'))
             for i, lead in enumerate(leads[:20], 1):
                 self.after(0, lambda i=i, lead=lead: self.log(f'{i}. [{lead.get("platform","")}] {lead.get("comment_text","")[:80]}'))
             if len(leads) > 20:
-                self.after(0, lambda: self.log(f'... 还有 {len(leads)-20} 条未显示'))
+                self.after(0, lambda n=len(leads)-20: self.log(f'... 还有 {n} 条未显示'))
+
+            # 调 llm_server 网关提取结构化线索表格（走主服务透传，密钥不暴露给前端）
+            if leads:
+                self.after(0, lambda: self.log(f'\n🤖 正在调用 AI 分析线索...'))
+                ok, rows = await analyze_leads_with_deepseek(self.token, leads)
+                if not ok:
+                    self.after(0, lambda m=rows: self.log(f'⚠ {m}'))
+                    return
+                self.after(0, lambda: self._fill_table(rows))
+                self.after(0, lambda n=len(rows): self.log(f'✓ DeepSeek 提取 {n} 条线索'))
+            else:
+                self.after(0, lambda: self.log('无命中评论，跳过 AI 分析'))
 
         self.run_async(_crawl())
+
+    def _fill_table(self, rows: list):
+        """把 DeepSeek 提取的线索填入表格。"""
+        # 清空旧数据
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        # 填新数据
+        for r in rows:
+            self.tree.insert('', 'end', values=(
+                r.get('user', ''),
+                r.get('contact', ''),
+                r.get('content', ''),
+            ))
 
     def log(self, msg: str):
         self.status_text.config(state='normal')

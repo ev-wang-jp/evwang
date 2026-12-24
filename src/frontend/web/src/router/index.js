@@ -59,7 +59,8 @@ const routes = [
       { path: 'network', name: 'Network', component: () => import('../views/Network.vue') },
       { path: 'sitecontent', name: 'SiteContent', component: () => import('../views/SiteContent.vue') },
       { path: 'projects', name: 'Projects', component: () => import('../views/Projects.vue') },
-      { path: 'files', name: 'FileManage', component: () => import('../views/FileManage.vue') }
+      { path: 'files', name: 'FileManage', component: () => import('../views/FileManage.vue') },
+      { path: 'permission-config', name: 'PermissionConfig', component: () => import('../views/PermissionConfig.vue') }
     ]
   }
 ]
