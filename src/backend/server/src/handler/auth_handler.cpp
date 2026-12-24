@@ -62,6 +62,47 @@ json userJson(const UserRecord& u) {
     j["avatar"] = u.avatar;
     return j;
 }
+
+// 内部人员登录奖励：首次登录发 1000 初始点数，之后每个自然日首次登录发 100。
+// 外部人员不发放。返回本次发放点数（0 = 当天已发过或非内部人员）。
+int64_t grantLoginBonus(db::Conn& conn, const UserRecord& u) {
+    if (u.affiliation != "internal") return 0;
+    // 取自然日（UTC 字符串前 10 位 YYYY-MM-DD）
+    std::string today = time_util::nowUtc().substr(0, 10);
+
+    std::string lastDate;
+    {
+        std::vector<db::Row> rows;
+        std::string sql = "SELECT last_bonus_date FROM users WHERE id=" + std::to_string(u.id);
+        if (conn.query(sql, rows) && !rows.empty() && !rows[0].values.empty())
+            lastDate = rows[0].values[0];
+    }
+
+    int64_t bonus = 0;
+    std::string kind;
+    if (lastDate.empty()) {
+        bonus = 1000;      // 初始点数
+        kind = "initial";
+    } else if (lastDate != today) {
+        bonus = 100;        // 每日登录
+        kind = "daily";
+    } else {
+        return 0;           // 今天已发过
+    }
+
+    UserRepo users(conn);
+    if (!users.addPoints(u.id, bonus)) {
+        log::error("login bonus addPoints failed for user " + u.account);
+        return 0;
+    }
+    // 记录本次发放日期（同一天内重复登录不再发）
+    std::string upd = "UPDATE users SET last_bonus_date='" + today + "' WHERE id=" + std::to_string(u.id);
+    if (conn.exec(upd) < 0) {
+        log::error("login bonus set date failed: " + conn.err());
+    }
+    log::info("login bonus: " + u.account + " +" + std::to_string(bonus) + " (" + kind + ")");
+    return bonus;
+}
 }  // namespace
 
 void AuthHandler::registerRoutes(http::Router& router, AuthContext* ctx) {
@@ -90,13 +131,21 @@ http::Response AuthHandler::login(const http::Request& req, AuthContext* ctx) {
     UserRepo users(*ctx->conn);
     std::optional<UserRecord> u = users.findByPhone(phone);
 
-    // 管理员后门：仅当短信服务处于打桩模式（未配置 AK/SK）时，
-    // 已存在的内部管理员账号可用固定验证码 999999 直接登录。
-    // 一旦管理员在后台配置好短信 Key，短信服务切换为真实模式，后门自动失效，所有人都必须走真实验证码。
+    // 一次性引导后门：超管账号（main.cpp 启动时自动创建）在首次登录前可用 999999 直接放行。
+    // 判断依据：admin 的 last_bonus_date 为空 = 从未成功登录过。首次登录后 grantLoginBonus
+    // 会写入当天日期，此后 999999 永久失效，任何人都必须走真实短信验证码。
     bool adminBackdoor = false;
-    if (u && u->affiliation == "internal" && smsCode == "999999" && SmsService::stub()) {
-        adminBackdoor = true;
-        log::info("admin backdoor login (sms stub mode): " + u->account + " (phone=" + phone + ")");
+    if (smsCode == "999999" && u && u->global_role == "super_admin") {
+        std::vector<db::Row> rows;
+        std::string lastDate;
+        ctx->conn->query("SELECT last_bonus_date FROM users WHERE id=" +
+                         std::to_string(u->id), rows);
+        if (!rows.empty() && !rows[0].values.empty())
+            lastDate = rows[0].values[0];
+        if (lastDate.empty()) {
+            adminBackdoor = true;
+            log::info("bootstrap backdoor: 超管首次登录直接放行（无需短信）account=" + u->account);
+        }
     }
 
     // 短信验证码校验（一次性、需通过 /sms/send 获取）
@@ -136,6 +185,14 @@ http::Response AuthHandler::login(const http::Request& req, AuthContext* ctx) {
         return errJson(403, 403, "account pending approval, please contact your superior");
     }
 
+    // 内部人员登录奖励：首次 1000 初始点数，之后每日 100。外部人员不发放。
+    int64_t bonus = grantLoginBonus(*ctx->conn, *u);
+    if (bonus > 0) {
+        // 重新读取，保证返回的 points 是发放后的最新值
+        auto refreshed = users.findById(u->id);
+        if (refreshed) u = refreshed;
+    }
+
     // 签发令牌
     auto now = time_util::nowSec();
     auth::JwtClaims accessClaims;
@@ -168,6 +225,7 @@ http::Response AuthHandler::login(const http::Request& req, AuthContext* ctx) {
     data["token_type"] = "Bearer";
     data["expires_in"] = ctx->config->jwt_access_ttl;
     data["user"] = userJson(*u);
+    data["bonus"] = bonus;
     j["data"] = data;
     log::info("user login: " + u->account);
     return http::Response::ok(j.dump());

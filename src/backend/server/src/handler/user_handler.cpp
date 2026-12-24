@@ -10,6 +10,7 @@
 
 #include "auth/password.h"
 #include "db/db_util.h"
+#include "db/engine.h"
 #include "repository/user_repo.h"
 #include "util/string.h"
 #include "util/log.h"
@@ -125,6 +126,8 @@ void UserHandler::registerRoutes(http::Router& router, Guard* guard) {
     });
     router.add("POST", "/api/v1/users/grant-points",
                [guard](const http::Request& r) { return grantPoints(r, guard); });
+    router.add("GET", "/api/v1/users/points-history",
+               [guard](const http::Request& r) { return pointsHistory(r, guard); });
     router.add("POST", "/api/v1/users/", [guard](const http::Request& r) {
         // 动态动作（approve/enable/disable/status）在 handler 内按 path 分发
         std::string p = r.pathOnly;
@@ -163,6 +166,7 @@ http::Response UserHandler::updateProfile(const http::Request& req, Guard* g) {
     }
     std::string display = str::trim(body.value("display_name", ""));
     std::string phone = str::trim(body.value("phone", ""));
+    std::string newAccount = str::trim(body.value("account", ""));
 
     UserRepo users(*g->conn());
     auto me = users.findById(actor.uid);
@@ -181,8 +185,33 @@ http::Response UserHandler::updateProfile(const http::Request& req, Guard* g) {
         if (dup && dup->id != me->id)
             return guardErr(409, 409, "display name already exists");
     }
+
+    // ID（account）可改且唯一：与他人重复则拒绝；改后级联更新邮件 from/to 引用
+    bool accountChanged = !newAccount.empty() && newAccount != me->account;
+    if (accountChanged) {
+        if (newAccount.size() < 2 || newAccount.size() > 32)
+            return guardErr(400, 400, "ID 长度需为 2~32 字符");
+        auto dupAcc = users.findByAccount(newAccount);
+        if (dupAcc && dupAcc->id != me->id)
+            return guardErr(409, 409, "ID 已被占用");
+        std::string escOld = db::escape(g->conn()->raw(), me->account);
+        std::string escNew = db::escape(g->conn()->raw(), newAccount);
+        // 级联更新邮件表里所有按 account 字符串的引用
+        g->conn()->exec("UPDATE mails SET from_user='" + escNew +
+                        "' WHERE from_user='" + escOld + "'");
+        g->conn()->exec("UPDATE mails SET to_user='" + escNew +
+                        "' WHERE to_user='" + escOld + "'");
+    }
+
     if (!users.updateProfile(actor.uid, newDisplay, newPhone))
         return guardErr(500, 500, "update failed");
+
+    if (accountChanged) {
+        std::string escNew = db::escape(g->conn()->raw(), newAccount);
+        if (g->conn()->exec("UPDATE users SET account='" + escNew +
+                            "' WHERE id=" + std::to_string(actor.uid)) < 0)
+            return guardErr(500, 500, "account update failed");
+    }
 
     json j; j["code"] = 0; j["message"] = "ok"; j["data"] = nullptr;
     return http::Response::ok(j.dump());
@@ -244,18 +273,19 @@ http::Response UserHandler::avatarImage(const http::Request& req, Guard* g) {
     return resp;
 }
 
-// 6 级超管手动为他人添加/扣减点数
+// 4 级及以上手动为他人添加/扣减点数（含外部人员普调）
 http::Response UserHandler::grantPoints(const http::Request& req, Guard* g) {
     Actor actor;
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
-    // 仅 6 级超管可手动调整点数
-    if (!g->isSuperAdmin(actor) || !g->requireLevel(actor, 6))
-        return guardErr(403, 403, "等级 6 超管可手动调整点数");
+    // 4 级及以上可手动调整点数（超管全权）
+    if (!g->isSuperAdmin(actor) && !g->requireLevel(actor, 4))
+        return guardErr(403, 403, "等级 4 及以上可手动调整点数");
 
     json body;
     try { body = json::parse(req.body); } catch (...) { return guardErr(400, 400, "invalid json"); }
     std::string account = str::trim(body.value("account", ""));
     int64_t delta = body.value("delta", int64_t{0});
+    std::string reason = str::trim(body.value("reason", ""));
     if (account.empty()) return guardErr(400, 400, "account required");
     if (delta == 0) return guardErr(400, 400, "delta must be non-zero");
 
@@ -265,10 +295,153 @@ http::Response UserHandler::grantPoints(const http::Request& req, Guard* g) {
     if (!users.addPoints(target->id, delta)) return guardErr(500, 500, "update points failed");
 
     auto after = users.findByAccount(account);
+    int64_t balanceAfter = after ? after->points : (target->points + delta);
+
+    // 防御性确保 points_log 表结构正确
+    {
+        auto t = db::Engine::instance().table("points_log");
+        bool needRecreate = !t;
+        if (t) {
+            bool hasDelta = false, hasBalance = false, hasReason = false;
+            for (auto& c : t->cols) {
+                if (c.name == "delta") hasDelta = true;
+                if (c.name == "balance_after") hasBalance = true;
+                if (c.name == "reason") hasReason = true;
+            }
+            if (!hasDelta || !hasBalance || !hasReason) needRecreate = true;
+        }
+        if (needRecreate) {
+            db::Engine::instance().dropTable("points_log");
+            std::vector<db::ColumnDef> cols;
+            db::ColumnDef idc; idc.name = "id"; idc.auto_incr = true; idc.not_null = true;
+            db::ColumnDef uidc; uidc.name = "user_id"; uidc.not_null = true;
+            db::ColumnDef acc; acc.name = "account"; acc.has_default = true; acc.default_ = "''";
+            db::ColumnDef dl; dl.name = "delta"; dl.not_null = true;
+            db::ColumnDef bal; bal.name = "balance_after"; bal.has_default = true; bal.default_ = "0";
+            db::ColumnDef rsn; rsn.name = "reason"; rsn.has_default = true; rsn.default_ = "''";
+            db::ColumnDef aid; aid.name = "actor_id"; aid.has_default = true; aid.default_ = "0";
+            db::ColumnDef cts; cts.name = "created_at";
+            cols.push_back(idc); cols.push_back(uidc); cols.push_back(acc);
+            cols.push_back(dl); cols.push_back(bal); cols.push_back(rsn);
+            cols.push_back(aid); cols.push_back(cts);
+            db::Engine::instance().createTable("points_log", cols);
+            log::info("points_log table recreated via Engine API in grantPoints");
+        }
+    }
+
+    // 写入点数变动历史
+    std::string escAcc = db::escape(g->conn()->raw(), account);
+    std::string escReason = db::escape(g->conn()->raw(), reason.empty() ? "手动调整" : reason);
+    std::string insertSql = "INSERT INTO points_log(user_id,account,delta,balance_after,reason,actor_id) VALUES("
+                    + std::to_string(target->id) + ",'" + escAcc + "',"
+                    + std::to_string(delta) + "," + std::to_string(balanceAfter) + ",'"
+                    + escReason + "'," + std::to_string(actor.uid) + ")";
+    log::info("grantPoints INSERT: " + insertSql);
+    int logRet = g->conn()->exec(insertSql);
+    log::info("grantPoints INSERT result: " + std::to_string(logRet) + " err=[" + g->conn()->err() + "]");
+    if (logRet < 0) {
+        log::error("points_log insert failed: " + g->conn()->err());
+    }
+
+    // 验证：立刻查一下 points_log 总行数
+    {
+        std::vector<db::Row> verify;
+        g->conn()->query("SELECT COUNT(*) FROM points_log", verify);
+        if (!verify.empty() && !verify[0].values.empty()) {
+            log::info("grantPoints verify: points_log total rows = " + verify[0].values[0]);
+        }
+    }
+
     json j; j["code"] = 0; j["message"] = "ok";
-    j["data"] = json{{"account", account}, {"delta", delta},
-                     {"points", after ? after->points : (target->points + delta)}};
+    j["data"] = json{{"account", account}, {"delta", delta}, {"points", balanceAfter}};
     return http::Response::ok(j.dump());
+}
+
+http::Response UserHandler::pointsHistory(const http::Request& req, Guard* g) {
+    try {
+        Actor actor;
+        if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
+        if (!g->isSuperAdmin(actor) && !g->requireLevel(actor, 4))
+            return guardErr(403, 403, "forbidden");
+
+        std::string account = str::trim(req.queryValue("account"));
+        if (account.empty()) return guardErr(400, 400, "account required");
+
+        UserRepo users(*g->conn());
+        auto target = users.findByAccount(account);
+        if (!target) return guardErr(404, 404, "user not found");
+
+        // 防御性确保 points_log 表结构正确（旧库可能用 MySQL 方言建错列）
+        {
+            auto t = db::Engine::instance().table("points_log");
+            bool needRecreate = !t;
+            if (t) {
+                bool hasDelta = false, hasBalance = false, hasReason = false;
+                for (auto& c : t->cols) {
+                    if (c.name == "delta") hasDelta = true;
+                    if (c.name == "balance_after") hasBalance = true;
+                    if (c.name == "reason") hasReason = true;
+                }
+                if (!hasDelta || !hasBalance || !hasReason) needRecreate = true;
+            }
+            if (needRecreate) {
+                db::Engine::instance().dropTable("points_log");
+                std::vector<db::ColumnDef> cols;
+                db::ColumnDef idc; idc.name = "id"; idc.auto_incr = true; idc.not_null = true;
+                db::ColumnDef uidc; uidc.name = "user_id"; uidc.not_null = true;
+                db::ColumnDef acc; acc.name = "account"; acc.has_default = true; acc.default_ = "''";
+                db::ColumnDef dl; dl.name = "delta"; dl.not_null = true;
+                db::ColumnDef bal; bal.name = "balance_after"; bal.has_default = true; bal.default_ = "0";
+                db::ColumnDef rsn; rsn.name = "reason"; rsn.has_default = true; rsn.default_ = "''";
+                db::ColumnDef aid; aid.name = "actor_id"; aid.has_default = true; aid.default_ = "0";
+                db::ColumnDef cts; cts.name = "created_at";
+                cols.push_back(idc); cols.push_back(uidc); cols.push_back(acc);
+                cols.push_back(dl); cols.push_back(bal); cols.push_back(rsn);
+                cols.push_back(aid); cols.push_back(cts);
+                db::Engine::instance().createTable("points_log", cols);
+                log::info("points_log table recreated via Engine API");
+            }
+        }
+
+        std::string sql =
+            "SELECT delta,balance_after,reason,actor_id,created_at FROM points_log "
+            "WHERE user_id=" + std::to_string(target->id) +
+            " ORDER BY created_at ASC LIMIT 500";
+        std::vector<db::Row> rows;
+        if (!g->conn()->query(sql, rows))
+            return guardErr(500, 500, "points_log query failed: " + g->conn()->err());
+
+        auto safeLL = [](const std::string& s) -> int64_t {
+            if (s.empty()) return 0;
+            try { return std::stoll(s); } catch (...) { return 0; }
+        };
+
+        json arr = json::array();
+        for (auto& r : rows) {
+            json e;
+            e["delta"] = r.values.size() > 0 ? safeLL(r.values[0]) : 0;
+            e["balance_after"] = r.values.size() > 1 ? safeLL(r.values[1]) : 0;
+            e["reason"] = r.values.size() > 2 ? r.values[2] : "";
+            e["actor_id"] = r.values.size() > 3 ? safeLL(r.values[3]) : 0;
+            e["created_at"] = r.values.size() > 4 ? r.values[4] : "";
+            arr.push_back(std::move(e));
+        }
+
+        log::info("points-history: account=" + account + " user_id=" +
+                  std::to_string(target->id) + " points=" + std::to_string(target->points) +
+                  " records=" + std::to_string(rows.size()));
+
+        json j; j["code"] = 0; j["message"] = "ok";
+        j["data"] = json{{"account", account}, {"current_points", target->points},
+                         {"records", std::move(arr)}};
+        return http::Response::ok(j.dump());
+    } catch (const std::exception& ex) {
+        log::error("pointsHistory exception: " + std::string(ex.what()));
+        return guardErr(500, 500, "pointsHistory error: " + std::string(ex.what()));
+    } catch (...) {
+        log::error("pointsHistory unknown exception");
+        return guardErr(500, 500, "pointsHistory unknown error");
+    }
 }
 
 http::Response UserHandler::list(const http::Request& req, Guard* g) {

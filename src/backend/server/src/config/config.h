@@ -37,6 +37,12 @@ struct HttpConfig {
     // 免费/收费由 source 标识判断（如 leadapp 已在 lead_server 付过费，此处免费）。
     int llm_port = 8005;
     std::string llm_target = "";
+    // 独立五子棋服务（chess_server）监听端口
+    int chess_port = 8006;
+    std::string chess_target = "";
+    // 独立视频点播服务（video_server）监听端口
+    int video_port = 8007;
+    std::string video_target = "";
 };
 
 struct SmtpConfig {
@@ -60,16 +66,17 @@ struct AssistantConfig {
     AiProviderConfig doubao;     // 豆包
 };
 
-// 阿里云短信服务（验证码）配置。AK/SK 属于敏感项，建议用环境变量注入。
+// 阿里云短信服务（验证码）配置。全部通过前端「权限配置」页在数据库 app_config 表中管理。
+// 未配置时自动回退打桩模式（不下发，接口返回 mock_code 供联调）。
 struct SmsConfig {
-    bool enabled = false;                              // 是否接入真实短信（false=打桩，仅本地联调）
-    std::string access_key_id;                         // AccessKey ID（建议 RAM 子账号）
-    std::string access_key_secret;                     // AccessKey Secret
-    std::string sign_name = "包头市昆都仑区锐码科技";   // 短信签名名称
-    std::string endpoint = "dysmsapi.aliyuncs.com";    // 短信 API 域名
-    std::string template_register = "SMS_499110173";         // 注册验证码模板
-    std::string template_change_password = "SMS_499245176";  // 修改密码验证码模板
-    std::string template_login = "SMS_499240175";            // 登录验证码模板
+    bool enabled = false;
+    std::string access_key_id;
+    std::string access_key_secret;
+    std::string sign_name;
+    std::string endpoint;
+    std::string template_register;
+    std::string template_change_password;
+    std::string template_login;
 };
 
 struct Config {

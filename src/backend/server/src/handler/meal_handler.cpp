@@ -74,6 +74,8 @@ void MealHandler::registerRoutes(http::Router& router, Guard* guard) {
     router.add("POST", "/api/v1/meal", forward);
     router.add("PUT", "/api/v1/meal", forward);
     router.add("DELETE", "/api/v1/meal", forward);
+    // 餐品静态资源（菜品图片/食材图标等）也由 meal_server 提供，主服务代为转发
+    router.add("GET", "/meal-static", forward);
 }
 
 }  // namespace evwang

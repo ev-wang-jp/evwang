@@ -1,24 +1,29 @@
 #!/usr/bin/env bash
 # EVANG 主服务安装脚本
-# 用法：sudo bash script/backend/back_server_install.sh [--data-root DIR]
+# 用法：sudo bash script/backend/back_server_install.sh [--data-root DIR] [--reset-db]
 #   运行即：停旧服务 → 删旧二进制与前端 → 装新主服务二进制 + systemd 单元 + 前端
-#   数据目录（db/main db/stock db/lang db/meal res/files res/videos res/softwares res/showcases services logs）与 config.conf 保留不动。
+#   默认：数据目录（db/main db/stock db/lang db/meal res/files res/videos res/softwares res/showcases services logs）与 config.conf 保留不动。
+#   --reset-db  安装前清空 db/ 目录（数据库彻底重建），用于全新部署或引导重置。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ROOT="${EVWANG_DATA_ROOT:-/home/user/data}"
 EVWANG_USER="evwang"
+RESET_DB=0
 
 BIN_SRC="$PROJECT_ROOT/output/backend/main_server"
+CHESS_BIN="$PROJECT_ROOT/output/backend/chess_server"
+VIDEO_BIN="$PROJECT_ROOT/output/backend/video_server"
 WEB_SRC="$PROJECT_ROOT/output/frontend/web"
 CONFIG_TEMPLATE="$SCRIPT_DIR/config.example.conf"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --data-root) ROOT="${2%/}"; shift 2 ;;
+    --reset-db) RESET_DB=1; shift ;;
     -h|--help)
-      echo "sudo bash script/backend/back_server_install.sh [--data-root DIR]"
+      echo "sudo bash script/backend/back_server_install.sh [--data-root DIR] [--reset-db]"
       exit 0 ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
@@ -57,12 +62,17 @@ done
 pkill -x evwangd 2>/dev/null || true
 pkill -x evwang-shell 2>/dev/null || true
 
-# ---- 2. 删旧二进制 + 旧前端（数据不动） ----
+# ---- 2. 删旧二进制 + 旧前端（数据不动；--reset-db 时连数据库一起清） ----
 echo "==> 清理旧二进制 / 前端"
 rm -f /etc/systemd/system/main_server.service
 rm -rf "$ROOT/bin/main_server" "$ROOT/web"
 rm -f /usr/local/bin/evwangd /usr/local/bin/evwang-shell
 rm -rf /opt/evwang /etc/evwang
+
+if [[ $RESET_DB -eq 1 ]]; then
+  echo "==> --reset-db: 清空数据库目录 $ROOT/db/"
+  rm -rf "$ROOT/db"
+fi
 
 systemctl daemon-reload
 
@@ -97,6 +107,22 @@ fi
 # ---- 4. 装主服务二进制 ----
 echo "==> 安装主服务 -> $ROOT/bin/main_server"
 install -m 0755 "$BIN_SRC" "$ROOT/bin/main_server"
+
+# ---- 4.1 装五子棋服务 ----
+if [ -x "$CHESS_BIN" ]; then
+  echo "==> 安装五子棋服务 -> $ROOT/bin/chess_server"
+  install -m 0755 "$CHESS_BIN" "$ROOT/bin/chess_server"
+else
+  echo "  提示: 未找到 $CHESS_BIN，跳过五子棋服务安装"
+fi
+
+# ---- 4.2 装视频服务 ----
+if [ -x "$VIDEO_BIN" ]; then
+  echo "==> 安装视频点播服务 -> $ROOT/bin/video_server"
+  install -m 0755 "$VIDEO_BIN" "$ROOT/bin/video_server"
+else
+  echo "  提示: 未找到 $VIDEO_BIN，跳过视频服务安装"
+fi
 
 # ---- 5. config.conf ----
 if [ ! -f "$ROOT/config/config.conf" ]; then
@@ -142,6 +168,10 @@ else
     echo 'http.language_port = 8001' >> "$ROOT/config/config.conf"
   grep -q '^http.meal_port' "$ROOT/config/config.conf" || \
     echo 'http.meal_port = 8002' >> "$ROOT/config/config.conf"
+  grep -q '^http.chess_port' "$ROOT/config/config.conf" || \
+    echo 'http.chess_port = 8006' >> "$ROOT/config/config.conf"
+  grep -q '^http.video_port' "$ROOT/config/config.conf" || \
+    echo 'http.video_port = 8007' >> "$ROOT/config/config.conf"
 fi
 
 # ---- 6. systemd 单元 ----
@@ -164,6 +194,44 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 EOF
 
+# ---- 6.1 systemd 单元：chess_server ----
+if [ -x "$ROOT/bin/chess_server" ]; then
+  echo "==> 安装 chess_server.service"
+  cat > /etc/systemd/system/chess_server.service <<EOF
+[Unit]
+Description=EVANG chess server (Gomoku vs AI)
+After=network.target main_server.service
+
+[Service]
+User=$EVWANG_USER
+ExecStart=$ROOT/bin/chess_server --data-root $ROOT --jwt-secret $(grep '^jwt_secret' $ROOT/config/config.conf | cut -d= -f2 | xargs)
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
+# ---- 6.2 systemd 单元：video_server ----
+if [ -x "$ROOT/bin/video_server" ]; then
+  echo "==> 安装 video_server.service"
+  cat > /etc/systemd/system/video_server.service <<EOF
+[Unit]
+Description=EVANG video streaming server
+After=network.target main_server.service
+
+[Service]
+User=$EVWANG_USER
+ExecStart=$ROOT/bin/video_server --data-root $ROOT --jwt-secret $(grep '^jwt_secret' $ROOT/config/config.conf | cut -d= -f2 | xargs) --videos-dir $ROOT/res/files/videos
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
 # ---- 7. 前端静态页 ----
 echo "==> 部署前端 -> $ROOT/web/"
 if [ -f "$WEB_SRC/index.html" ]; then
@@ -179,6 +247,10 @@ chmod 750 "$ROOT"
 systemctl daemon-reload
 systemctl enable main_server 2>/dev/null || true
 systemctl start main_server
+
+# 启动子服务（如果存在）
+systemctl enable chess_server 2>/dev/null && systemctl start chess_server 2>/dev/null || true
+systemctl enable video_server 2>/dev/null && systemctl start video_server 2>/dev/null || true
 
 if systemctl is-active --quiet main_server; then
   echo

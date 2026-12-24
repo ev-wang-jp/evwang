@@ -108,8 +108,8 @@ export const uploadShowcaseImage = (id, file, filename) => {
 }
 
 // ===== 文件管理器 =====
-export const fsTree = (path) =>
-  http.get('/fs/tree', { params: { path } }).then((r) => r.data.data)
+export const fsTree = (path, scope) =>
+  http.get('/fs/tree', { params: { path, scope: scope || undefined } }).then((r) => r.data.data)
 export const fsMkdir = (path, name) =>
   http.post('/fs/mkdir', null, { params: { path, name } }).then((r) => r.data.data)
 export const fsUpload = (path, filename, file, onProgress) =>
@@ -221,6 +221,8 @@ export const sendSms = (payload) =>
 // ===== 点数管理：6 级超管手动给他人加/扣点数 =====
 export const grantPoints = (payload) =>
   http.post('/users/grant-points', payload).then((r) => r.data.data)
+export const pointsHistory = (account) =>
+  http.get('/users/points-history', { params: { account } }).then((r) => r.data.data)
 
 // ===== 餐品（吃了么）：统一鉴权入口 /api/v1/meal/*，由主服务透传到 meal_server =====
 export const mealListDishes = () =>
@@ -266,12 +268,8 @@ export const uploadProjectPkg = (id, file) =>
     headers: { 'Content-Type': 'application/octet-stream' }
   }).then((r) => r.data.data)
 
-// ===== 获客查询 Agent：抖音/快手/B站/小红书 关键词搜视频→筛时间窗→拉评论→命中意向词收录 =====
-export const leadCreateTask = (payload) =>
-  http.post('/leadgen/tasks', payload).then((r) => r.data.data)
-export const leadListTasks = () =>
-  http.get('/leadgen/tasks').then((r) => r.data.data)
-export const leadTaskDetail = (id) =>
-  http.get(`/leadgen/tasks/${id}`).then((r) => r.data.data)
-export const leadDeleteTask = (id) =>
-  http.delete(`/leadgen/tasks/${id}`).then((r) => r.data.data)
+// ===== 获客查询 Agent：额度查询/扣减（与前端上位机 leadapp 对齐） =====
+export const leadQuota = () =>
+  http.get('/leadgen/quota').then((r) => r.data.data)
+export const leadConsume = (payload) =>
+  http.post('/leadgen/quota/consume', payload).then((r) => r.data.data)

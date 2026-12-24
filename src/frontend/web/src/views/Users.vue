@@ -67,7 +67,7 @@
       <el-table-column label="点数" width="90">
         <template #default="{ row }">{{ row.points || 0 }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="400">
+      <el-table-column label="操作" width="460">
         <template #default="{ row }">
           <template v-if="row.status === 'pending'">
             <el-button link type="success" @click="doApprove(row, true)">通过</el-button>
@@ -167,12 +167,16 @@
 
     <!-- 加点数 -->
     <el-dialog v-model="showPoints" title="调整点数" width="460px">
-      <el-form label-width="90px">
+      <el-form label-width="100px">
         <el-form-item label="账号">{{ gp.account }}</el-form-item>
         <el-form-item label="当前点数">{{ cur ? (cur.points || 0) : 0 }}</el-form-item>
         <el-form-item label="变动点数">
-          <el-input-number v-model="gp.delta" :step="100" controls-position="right" style="width: 200px" />
+          <el-input-number v-model="gp.delta" :step="100" :min="-999999999" :max="999999999" controls-position="right" style="width: 220px" />
         </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="gp.reason" placeholder="如：充值 100 元 / 月度补贴" />
+        </el-form-item>
+        <div class="rmb-tip">1 元 = 100 点数，当前变动约合 <b>¥{{ (Math.abs(Number(gp.delta)||0) / 100).toFixed(2) }}</b></div>
       </el-form>
       <template #footer>
         <el-button @click="showPoints = false">取消</el-button>
@@ -197,7 +201,7 @@ export default {
       showCreate: false, nc: {},
       isSuper: false, isL6: false,
       depts: [], showDept: false, selDeptIds: [], deptSaving: false,
-      showPoints: false, gp: { account: '', delta: 0 }, gpSaving: false
+      showPoints: false, gp: { account: '', delta: 0, reason: '' }, gpSaving: false
     }
   },
   created() {
@@ -286,7 +290,7 @@ export default {
     },
     openPoints(row) {
       this.cur = row
-      this.gp = { account: row.account, delta: 0 }
+      this.gp = { account: row.account, delta: 0, reason: '' }
       this.showPoints = true
     },
     async doGrantPoints() {
@@ -295,7 +299,7 @@ export default {
       if (!Number.isInteger(d) || d === 0) { ElMessage.warning('请输入非零整数点数'); return }
       this.gpSaving = true
       try {
-        await grantPoints({ account: this.gp.account, delta: d })
+        await grantPoints({ account: this.gp.account, delta: d, reason: this.gp.reason || '' })
         ElMessage.success(`已为「${this.gp.account}」调整${d}点`)
         this.showPoints = false
         this.load()
@@ -362,4 +366,7 @@ export default {
 .dept-tip { color: var(--tech-muted); font-size: 13px; margin: 0 0 12px; }
 .dept-checks .el-checkbox { margin-bottom: 10px; }
 .dept-empty { padding: 20px 0; text-align: center; }
+
+.rmb-tip { color: var(--tech-muted); font-size: 13px; padding-left: 100px; }
+.rmb-tip b { color: #38b6f8; }
 </style>

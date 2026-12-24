@@ -138,6 +138,12 @@ void reloadConfigFromDb() {
     if (!ak.empty()) g_cfg.access_key_id = ak;
     if (!sk.empty()) g_cfg.access_key_secret = sk;
     if (!sign.empty()) g_cfg.sign_name = sign;
+    auto tplReg = dbGetConfig("sms_template_register");
+    auto tplChg = dbGetConfig("sms_template_change_password");
+    auto tplLogin = dbGetConfig("sms_template_login");
+    if (!tplReg.empty()) g_cfg.template_register = tplReg;
+    if (!tplChg.empty()) g_cfg.template_change_password = tplChg;
+    if (!tplLogin.empty()) g_cfg.template_login = tplLogin;
     if (!ep.empty()) g_cfg.endpoint = ep;
     // 只要 AK/SK 非空就启用真实发送
     if (!g_cfg.access_key_id.empty() && !g_cfg.access_key_secret.empty()) {

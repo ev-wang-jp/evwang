@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全量编译所有后端服务：main_server / stock_server / meal_server / language_server / lead_server / llm_server
+# 全量编译所有后端服务：main_server / stock_server / meal_server / language_server / lead_server / llm_server / chess_server / video_server
 # 最终产物统一输出到 output/backend/
 # 依赖: cmake / g++(C++20) / libssl-dev
 # 用法: bash script/backend/back_all_build.sh [Debug|Release]
@@ -59,6 +59,8 @@ build_one "meal_server"     "meal_server"
 build_one "language_server" "language_server"
 build_one "lead_server"     "lead_server"
 build_one "llm_server"      "llm_server"
+build_one "chess_server"    "chess_server"
+build_one "video_server"    "video_server"
 
 echo ""
 echo "========================================"

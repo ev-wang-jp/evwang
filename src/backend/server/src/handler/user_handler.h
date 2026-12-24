@@ -15,6 +15,7 @@ public:
     static http::Response detail(const http::Request& req, Guard* g);
     static http::Response createByAdmin(const http::Request& req, Guard* g);
     static http::Response grantPoints(const http::Request& req, Guard* g); // 6级超管给他人加点/扣点
+    static http::Response pointsHistory(const http::Request& req, Guard* g); // 查询点数变动历史
     static http::Response update(const http::Request& req, Guard* g);
     static http::Response del(const http::Request& req, Guard* g);
     

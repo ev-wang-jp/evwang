@@ -25,12 +25,11 @@ void MailHandler::registerRoutes(http::Router& router, Guard* guard) {
                [guard](const http::Request& r) { return send(r, guard); });
     router.add("POST", "/api/v1/mails/draft",
                [guard](const http::Request& r) { return saveDraft(r, guard); });
+    // 必须在 /api/v1/mails/ 之前注册：最长前缀匹配，否则 unread-count 会被当成邮件 ID 进入 detail()
+    router.add("GET", "/api/v1/mails/unread-count",
+               [guard](const http::Request& r) { return unreadCount(r, guard); });
     router.add("GET", "/api/v1/mails",
-               [guard](const http::Request& r) {
-                   if (r.pathOnly.find("/unread-count") != std::string::npos)
-                       return unreadCount(r, guard);
-                   return list(r, guard);
-               });
+               [guard](const http::Request& r) { return list(r, guard); });
     router.add("GET", "/api/v1/mails/",
                [guard](const http::Request& r) { return detail(r, guard); });
     router.add("PUT", "/api/v1/mails/",
@@ -100,8 +99,11 @@ http::Response MailHandler::detail(const http::Request& req, Guard* g) {
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
     std::string id = pathId(req.pathOnly, "/api/v1/mails/");
     if (id.empty()) return guardErr(400, 400, "bad id");
+    int64_t mailId = 0;
+    try { mailId = std::stoll(id); }
+    catch (...) { return guardErr(400, 400, "bad id"); }
     MailService mail(*g->cfg(), *g->conn());
-    auto m = mail.findById(std::stoll(id));
+    auto m = mail.findById(mailId);
     if (!m) return guardErr(404, 404, "mail not found");
     json o;
     o["id"] = m->id; o["from"] = m->from_user; o["to"] = m->to_user;
@@ -116,8 +118,11 @@ http::Response MailHandler::markRead(const http::Request& req, Guard* g) {
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
     std::string id = pathId(req.pathOnly, "/api/v1/mails/");
     if (id.empty()) return guardErr(400, 400, "bad id");
+    int64_t mailId = 0;
+    try { mailId = std::stoll(id); }
+    catch (...) { return guardErr(400, 400, "bad id"); }
     MailService mail(*g->cfg(), *g->conn());
-    mail.markRead(std::stoll(id));
+    mail.markRead(mailId);
     json j; j["code"] = 0; j["message"] = "ok"; j["data"] = nullptr;
     return http::Response::ok(j.dump());
 }
@@ -127,8 +132,11 @@ http::Response MailHandler::del(const http::Request& req, Guard* g) {
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
     std::string id = pathId(req.pathOnly, "/api/v1/mails/");
     if (id.empty()) return guardErr(400, 400, "bad id");
+    int64_t mailId = 0;
+    try { mailId = std::stoll(id); }
+    catch (...) { return guardErr(400, 400, "bad id"); }
     MailService mail(*g->cfg(), *g->conn());
-    mail.softDelete(std::stoll(id));
+    mail.softDelete(mailId);
     json j; j["code"] = 0; j["message"] = "ok"; j["data"] = nullptr;
     return http::Response::ok(j.dump());
 }
@@ -136,15 +144,18 @@ http::Response MailHandler::del(const http::Request& req, Guard* g) {
 http::Response MailHandler::unreadCount(const http::Request& req, Guard* g) {
     Actor actor;
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
-    // 账号已在 resolve() 中从 users 表查出并写入 actor.account，无需再查一次
     std::string acc = actor.account;
     int n = 0;
-    std::vector<db::Row> rows;
-    std::string sql = "SELECT COUNT(*) AS c FROM mails WHERE to_user='" +
-                      db::escape(g->conn()->raw(), acc) +
-                      "' AND folder=0 AND is_read=0";
-    if (g->conn()->query(sql, rows) && !rows.empty() && !rows[0].values.empty())
-        n = std::atoi(rows[0].values[0].c_str());
+    try {
+        std::vector<db::Row> rows;
+        std::string sql = "SELECT COUNT(*) AS c FROM mails WHERE to_user='" +
+                          db::escape(g->conn()->raw(), acc) +
+                          "' AND folder=0 AND is_read=0";
+        if (g->conn()->query(sql, rows) && !rows.empty() && !rows[0].values.empty())
+            n = std::atoi(rows[0].values[0].c_str());
+    } catch (...) {
+        // 表不存在或查询失败时静默返回 0，不影响主流程
+    }
     json j; j["code"] = 0; j["message"] = "ok"; j["data"] = json{{"unread", n}};
     return http::Response::ok(j.dump());
 }

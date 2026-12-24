@@ -27,6 +27,8 @@
 #include "handler/lead_handler.h"
 #include "handler/llm_handler.h"
 #include "handler/app_config_handler.h"
+#include "handler/chess_handler.h"
+#include "handler/video_handler.h"
 #include "http/router.h"
 #include "http/server.h"
 #include "repository/network_repo.h"
@@ -110,6 +112,18 @@ int run(const std::string& configPath) {
                 log::info("users.avatar column added");
             } else {
                 log::error("failed to add users.avatar: " + conn.err());
+            }
+        }
+    }
+
+    // 幂等迁移：记录上次登录奖励日期（YYYY-MM-DD），用于内部人员每日登录发放点数
+    {
+        auto* t = db::Engine::instance().table("users");
+        if (t && !t->hasColumn("last_bonus_date")) {
+            if (conn.exec("ALTER TABLE users ADD COLUMN last_bonus_date VARCHAR(10) NOT NULL DEFAULT '' COMMENT 'last login bonus date' AFTER points") >= 0) {
+                log::info("users.last_bonus_date column added");
+            } else {
+                log::error("failed to add users.last_bonus_date: " + conn.err());
             }
         }
     }
@@ -251,6 +265,14 @@ int run(const std::string& configPath) {
             "KEY idx_sl_svc (service_id)) ENGINE=InnoDB",
             "service_logs", "service_logs");
         ensureTable(
+            "CREATE TABLE points_log (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
+            "user_id BIGINT UNSIGNED NOT NULL,account VARCHAR(64) NOT NULL DEFAULT '',"
+            "delta BIGINT NOT NULL,balance_after BIGINT NOT NULL DEFAULT 0,"
+            "reason VARCHAR(255) NOT NULL DEFAULT '',actor_id BIGINT UNSIGNED NOT NULL DEFAULT 0,"
+            "created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),"
+            "KEY idx_pl_user (user_id,created_at)) ENGINE=InnoDB",
+            "points_log", "points_log");
+        ensureTable(
             "CREATE TABLE system_services (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,"
             "name VARCHAR(128) NOT NULL UNIQUE,description VARCHAR(1024) DEFAULT '',"
             "file_name VARCHAR(255) NOT NULL,file_key VARCHAR(255) NOT NULL,"
@@ -364,6 +386,8 @@ int run(const std::string& configPath) {
     LeadHandler::registerRoutes(router, &guard);
     LlmHandler::registerRoutes(router, &guard);
     AppConfigHandler::registerRoutes(router, &guard);
+    ChessHandler::registerRoutes(router, &guard);
+    VideoHandler::registerRoutes(router, &guard);
 
     // 全局 CORS preflight
     router.add("OPTIONS", "/",

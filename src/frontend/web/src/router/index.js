@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '../store/auth'
 
 const routes = [
   {
@@ -45,21 +46,24 @@ const routes = [
     ]
   },
   {
-    path: '',
+    path: '/',
     component: () => import('../layout/MainLayout.vue'),
     meta: { requiresAuth: true, internalOnly: true },
     children: [
-      { path: '/mail', name: 'Mail', component: () => import('../views/Mail.vue') },
-      { path: '/messages', name: 'Messages', component: () => import('../views/Messages.vue') },
-      { path: '/users', name: 'Users', component: () => import('../views/Users.vue') },
-      { path: '/departments', name: 'Departments', component: () => import('../views/Departments.vue') },
-      { path: '/sysmonitor', name: 'SysMonitor', component: () => import('../views/SysMonitor.vue') },
-      { path: '/services', name: 'Services', component: () => import('../views/Services.vue') },
-      { path: '/network', name: 'Network', component: () => import('../views/Network.vue') },
-      { path: '/sitecontent', name: 'SiteContent', component: () => import('../views/SiteContent.vue') },
-      { path: '/projects', name: 'Projects', component: () => import('../views/Projects.vue') },
-      { path: '/files', name: 'FileManage', component: () => import('../views/FileManage.vue') },
-      { path: '/permission-config', name: 'PermissionConfig', component: () => import('../views/PermissionConfig.vue') }
+      { path: 'mail', name: 'Mail', component: () => import('../views/Mail.vue') },
+      { path: 'messages', name: 'Messages', component: () => import('../views/Messages.vue') },
+      { path: 'users', name: 'Users', component: () => import('../views/Users.vue') },
+      { path: 'points-monitor', name: 'PointsMonitor', component: () => import('../views/PointsMonitor.vue') },
+      { path: 'departments', name: 'Departments', component: () => import('../views/Departments.vue') },
+      { path: 'sysmonitor', name: 'SysMonitor', component: () => import('../views/SysMonitor.vue') },
+      { path: 'services', name: 'Services', component: () => import('../views/Services.vue') },
+      { path: 'network', name: 'Network', component: () => import('../views/Network.vue') },
+      { path: 'sitecontent', name: 'SiteContent', component: () => import('../views/SiteContent.vue') },
+      { path: 'projects', name: 'Projects', component: () => import('../views/Projects.vue') },
+      { path: 'files', name: 'FileManage', component: () => import('../views/FileManage.vue') },
+      { path: 'permission-config', name: 'PermissionConfig', component: () => import('../views/PermissionConfig.vue') },
+      { path: 'chess', name: 'Chess', component: () => import('../views/Chess.vue') },
+      { path: 'videos', name: 'Videos', component: () => import('../views/Videos.vue') }
     ]
   }
 ]
@@ -69,20 +73,7 @@ const router = createRouter({
   routes
 })
 
-// 懒加载分包加载失败时自动刷新一次页面恢复（仅一次，防死循环）
-router.onError((err) => {
-  const msg = String((err && err.message) || err)
-  console.error('[router error]', msg, '| from:', router.currentRoute.value.fullPath)
-  if (/Loading (chunk|CSS) .* failed|Failed to fetch dynamically imported module|error loading dynamically imported module/i.test(msg)) {
-    if (!window.__chunkReloaded) {
-      window.__chunkReloaded = true
-      window.location.reload()
-    }
-  }
-})
-
-router.beforeEach(async (to) => {
-  const { useAuthStore } = await import('../store/auth')
+router.beforeEach((to) => {
   const auth = useAuthStore()
   // 需要登录的内部页面：未登录 → 登录页；外部账号不进入内部
   if (to.meta.requiresAuth) {

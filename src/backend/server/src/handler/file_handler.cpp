@@ -122,13 +122,36 @@ http::Response FileHandler::listDir(const http::Request& req, Guard* g) {
     Actor actor;
     if (!g->resolve(req, actor)) return guardErr(401, 401, "unauthorized");
 
+    std::string scope = queryS(req, "scope");
     std::string rel, path = queryS(req, "path");
     fs::path dir;
-    if (!resolvePath(*g->cfg(), actor, path, dir, rel))
-        return guardErr(403, 403, "无权访问该目录或路径非法");
+
+    // 系统数据视图：仅超管可浏览真实 data_root（config/web/*.tbl/apps 等），只读
+    bool sysScope = (scope == "sys");
+    if (sysScope) {
+        if (actor.global_role != "super_admin")
+            return guardErr(403, 403, "仅超管可浏览系统数据目录");
+        std::string rel2;
+        if (!normRel(path, rel2)) return guardErr(400, 400, "路径非法");
+        fs::path base = fs::path(g->cfg()->data_root);
+        fs::path target = base;
+        if (!rel2.empty()) target = base / fs::path(rel2);
+        std::error_code ec;
+        auto canon = fs::weakly_canonical(target, ec);
+        if (ec) return guardErr(403, 403, "路径非法");
+        auto cbase = fs::weakly_canonical(base, ec);
+        if (ec || canon.string().compare(0, cbase.string().size(), cbase.string()) != 0)
+            return guardErr(403, 403, "路径越界");
+        dir = canon;
+        rel = rel2;
+    } else {
+        if (!resolvePath(*g->cfg(), actor, path, dir, rel))
+            return guardErr(403, 403, "无权访问该目录或路径非法");
+    }
 
     std::error_code ec;
     if (!fs::exists(dir, ec)) {
+        if (sysScope) return guardErr(404, 404, "目录不存在");
         // 自动创建目录链（个人区 /u/<account> 首次访问时自动落盘）
         fs::create_directories(dir, ec);
         if (!ec && !fs::is_directory(dir, ec)) ec = std::make_error_code(std::errc::not_a_directory);
@@ -156,7 +179,8 @@ http::Response FileHandler::listDir(const http::Request& req, Guard* g) {
     j["code"] = 0; j["message"] = "ok";
     j["data"] = json{{"path", "/" + rel}, {"owner", actor.account},
                      {"admin", actor.global_role == "super_admin"},
-                     {"write", canWrite(actor)},
+                     {"sysScope", sysScope},
+                     {"write", sysScope ? false : canWrite(actor)},
                      {"entries", std::move(arr)}};
     return http::Response::ok(j.dump());
 }

@@ -42,7 +42,7 @@
           </div>
           <div class="body">
             <div class="top">
-              <span class="sender">{{ folder === 'inbox' ? addr(m.from) : addr(m.to) }}</span>
+              <span class="sender">{{ folder === 'inbox' ? personName(m.from) : personName(m.to) }}</span>
               <span class="time">{{ fmtTime(m.created_at) }}</span>
             </div>
             <div class="subj">{{ m.subject }}</div>
@@ -108,8 +108,8 @@
         <div class="d-head">
           <div class="avatar lg">{{ avatar(folder === 'inbox' ? cur.from : cur.to) }}</div>
           <div class="d-meta">
-            <div class="d-sender">{{ folder === 'inbox' ? addr(cur.from) : '我' }}</div>
-            <div class="d-to">收件人：{{ addr(cur.to) }}</div>
+            <div class="d-sender">{{ folder === 'inbox' ? personName(cur.from) : '我' }}</div>
+            <div class="d-to">收件人：{{ personName(cur.to) }}</div>
             <div class="d-time">{{ fmtFull(cur.created_at) }}</div>
           </div>
         </div>
@@ -176,6 +176,11 @@ export default {
       listUsers('').then((d) => (this.users = d || [])).catch(() => (this.users = [])).finally(() => (this.usersLoading = false))
     },
     addr(account) { return account || '' },
+    personName(account) {
+      if (!account) return '—'
+      const u = (this.users || []).find((x) => x.account === account)
+      return (u && u.display_name) || account
+    },
     avatar(s) { return (s || '?').charAt(0).toUpperCase() },
     preview(m) {
       return (m.preview || m.body || '').replace(/[\r\n]+/g, ' ').slice(0, 80)
@@ -211,7 +216,7 @@ export default {
       }).finally(() => (this.loading = false))
     },
     loadUnread() {
-      unreadCount().then((c) => (this.unread = c || 0)).catch(() => {})
+      unreadCount().then((c) => (this.unread = (c && c.unread) || 0)).catch(() => {})
     },
     async open(row) {
       if (!row.is_read) {

@@ -60,6 +60,8 @@ add_executable(main_server
   src/handler/lead_handler.cpp
   src/handler/llm_handler.cpp
   src/handler/app_config_handler.cpp
+  src/handler/chess_handler.cpp
+  src/handler/video_handler.cpp
   src/service/mail_service.cpp
   src/service/smtp_server.cpp
   src/service/sms_service.cpp

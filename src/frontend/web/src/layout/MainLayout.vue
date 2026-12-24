@@ -41,6 +41,10 @@
             <el-icon><User /></el-icon>
             <span>{{ $t('menu.users') }}</span>
           </el-menu-item>
+          <el-menu-item index="/points-monitor">
+            <el-icon><DataAnalysis /></el-icon>
+            <span>点数监控</span>
+          </el-menu-item>
           <el-menu-item v-if="isSuperAdmin" index="/departments">
             <el-icon><OfficeBuilding /></el-icon>
             <span>{{ $t('menu.departments') }}</span>
@@ -63,6 +67,14 @@
           <el-icon><Key /></el-icon>
           <span>权限设置</span>
         </el-menu-item>
+        <el-menu-item v-if="isInternal" index="/chess">
+          <el-icon><Grid /></el-icon>
+          <span>五子棋对弈</span>
+        </el-menu-item>
+        <el-menu-item v-if="isInternal" index="/videos">
+          <el-icon><VideoPlay /></el-icon>
+          <span>视频点播</span>
+        </el-menu-item>
         <el-menu-item index="/settings">
           <el-icon><Setting /></el-icon>
           <span>{{ $t('menu.settings') }}</span>
@@ -79,7 +91,7 @@
         </div>
         <div class="right">
           <lang-switch />
-          <span class="points-chip">
+          <span class="points-chip" @click="refreshPoints" title="点击刷新点数">
             <span class="points-dot"></span>{{ points }}
           </span>
           <el-dropdown @command="onCommand" popper-class="user-popper">
@@ -111,7 +123,7 @@
 </template>
 
 <script>
-import { Message, ChatLineRound, User, Setting, SwitchButton, Monitor, Cpu, Grid, OfficeBuilding, Connection, Box, Menu, Key } from '@element-plus/icons-vue'
+import { Message, ChatLineRound, User, Setting, SwitchButton, Monitor, Cpu, Grid, OfficeBuilding, Connection, Box, Menu, Key, DataAnalysis, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import { unreadCount, contactUnreadCount } from '../api'
@@ -129,6 +141,7 @@ export default {
     active() {
       const p = this.$route.path
       if (p.startsWith('/users')) return '/users'
+      if (p.startsWith('/points-monitor')) return '/points-monitor'
       if (p.startsWith('/departments')) return '/departments'
       if (p.startsWith('/mail')) return '/mail'
       if (p.startsWith('/messages')) return '/messages'
@@ -194,6 +207,7 @@ export default {
       if (p.startsWith('/messages')) return this.$t('menu.msg')
       if (p.startsWith('/settings')) return this.$t('menu.settings')
       if (p.startsWith('/users')) return this.$t('menu.users')
+      if (p.startsWith('/points-monitor')) return '点数监控'
       if (p.startsWith('/departments')) return this.$t('menu.departments')
       if (p.startsWith('/sysmonitor')) return this.$t('menu.monitor')
       if (p.startsWith('/services')) return this.$t('menu.services')
@@ -202,11 +216,19 @@ export default {
       if (p.startsWith('/sitecontent')) return this.$t('siteContent.showTab')
       if (p.startsWith('/projects')) return this.$t('menu.projects')
       if (p.startsWith('/files')) return this.$t('menu.files')
+      if (p.startsWith('/chess')) return '五子棋对弈'
+      if (p.startsWith('/videos')) return '视频点播'
       return this.$t('dash.title')
     }
   },
-  mounted() { this.loadUnread(); this.loadContactUnread() },
+  mounted() { this.loadUnread(); this.loadContactUnread(); this.refreshPoints() },
+  watch: {
+    $route() { this.refreshPoints() }
+  },
   methods: {
+    async refreshPoints() {
+      try { await this.auth.fetchMe() } catch (e) {}
+    },
     async loadUnread() {
       try { this.unread = (await unreadCount()).unread || 0 } catch (e) {}
     },
@@ -215,14 +237,14 @@ export default {
     },
     async onCommand(cmd) {
       if (cmd === 'home') {
-        window.location.href = '/'
+        this.$router.push('/')
       } else if (cmd === 'settings') {
         this.$router.push('/settings')
       } else if (cmd === 'logout') {
         await ElMessageBox.confirm(this.$t('home.confirmLogout'), this.$t('common.confirm'))
         this.auth.clear()
         ElMessage.success(this.$t('home.logout'))
-        window.location.href = '/'
+        this.$router.push('/')
       }
     }
   }

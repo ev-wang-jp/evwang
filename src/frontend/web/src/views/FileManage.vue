@@ -3,7 +3,6 @@
     <!-- 工具栏 -->
     <div class="toolbar">
       <el-breadcrumb separator="/" class="crumbs">
-        <el-breadcrumb-item v-if="homeCrum" @click="goHome">{{ homeCrum }}</el-breadcrumb-item>
         <template v-for="(seg, i) in segments" :key="i">
           <el-breadcrumb-item @click="jumpTo(i)">{{ seg }}</el-breadcrumb-item>
         </template>
@@ -96,7 +95,6 @@ export default {
     return {
       segments: [],
       isAdmin: false,
-      account: '',
       entries: [],
       loading: false,
       busy: false,
@@ -109,16 +107,12 @@ export default {
     }
   },
   computed: {
-    curPath() { return '/' + this.segments.join('/') },
-    homeCrum() { return this.isAdmin ? '' : (this.account ? 'u/' + this.account : '') }
+    curPath() { return '/' + this.segments.join('/') }
   },
   created() {
     const auth = useAuthStore()
     const u = auth.user || {}
-    this.account = u.account || ''
     this.isAdmin = u.global_role === 'super_admin'
-    // 普通用户从个人区进入；超管默认根目录
-    if (!this.isAdmin && this.account) this.segments = ['u', this.account]
     this.load()
   },
   methods: {
@@ -132,16 +126,13 @@ export default {
     async load() {
       this.loading = true
       try {
-        const data = await fsTree(this.curPath)
+        const data = await fsTree(this.curPath, 'sys')
         this.entries = data.entries || []
         if (data.admin != null) this.isAdmin = !!data.admin
       } catch (e) { /* 拦截器已提示 */ } finally { this.loading = false }
     },
     reload() { this.load() },
-    goHome() {
-      this.segments = this.isAdmin ? [] : (this.account ? ['u', this.account] : [])
-      this.load()
-    },
+    goHome() { this.segments = []; this.load() },
     jumpTo(i) { this.segments = this.segments.slice(0, i + 1); this.load() },
     up() { if (this.segments.length) { this.segments.pop(); this.load() } },
     open(row) {

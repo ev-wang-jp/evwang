@@ -97,8 +97,8 @@ json selfAppOf(const json& p) {
     a["desc"] = p.value("desc", "");
     a["version"] = version;
     a["time"] = p.value("updated_at", "");
-    // 下载路径沿用静态托管约定：<static_root>/apps/<id>/<id>-v<version>.tar.gz
-    a["path"] = version.empty() ? "" : ("/apps/" + slug + "/" + slug + "-v" + version + ".tar.gz");
+    // 下载路径沿用静态托管约定：<static_root>/apps/<id>/<id>-v<version>.zip
+    a["path"] = version.empty() ? "" : ("/apps/" + slug + "/" + slug + "-v" + version + ".zip");
     // 主页 MD 文档（若已上传），自营项目详情页据此拉取并渲染
     a["doc_path"] = p.value("doc_path", "");
     return a;
@@ -159,8 +159,11 @@ void ProjectHandler::registerRoutes(http::Router& router, Guard* guard) {
 // ---------- 自营项目（公开列表，数据源为项目管理项目，默认无数据） ----------
 http::Response ProjectHandler::list(const http::Request& req, Guard* g) {
     (void)req;
+    json root = loadProjects(*g->cfg());
+    int cnt = root["projects"].is_array() ? (int)root["projects"].size() : 0;
+    log::info("self-apps list: " + std::to_string(cnt) + " projects from " + projectsPath(*g->cfg()));
     json arr = json::array();
-    for (auto& p : loadProjects(*g->cfg())["projects"]) arr.push_back(selfAppOf(cleanProject(p)));
+    for (auto& p : root["projects"]) arr.push_back(selfAppOf(cleanProject(p)));
     json j;
     j["code"] = 0;
     j["message"] = "ok";
@@ -410,7 +413,7 @@ http::Response ProjectHandler::pmUploadPkg(const http::Request& req, Guard* g) {
     fs::path dir = appAssetDir(*g->cfg(), id);
     fs::create_directories(dir, ec);
     if (ec) return guardErr(500, 500, "创建目录失败");
-    std::string fname = std::to_string(id) + "-v" + version + ".tar.gz";
+    std::string fname = std::to_string(id) + "-v" + version + ".zip";
     fs::path dest = dir / fname;
     {
         std::ofstream out(dest, std::ios::binary | std::ios::trunc);

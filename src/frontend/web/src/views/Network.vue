@@ -50,37 +50,62 @@
 
       <!-- 防火墙端口 -->
       <el-tab-pane label="防火墙端口" name="firewall">
-        <div class="fw-toolbar">
-          <span class="fw-backend" v-if="fwBackend">防火墙后端：{{ fwBackend }}</span>
-          <el-button :loading="fwLoading" @click="loadFw">刷新状态</el-button>
-          <el-button type="primary" @click="openFwCreate">+ 放行端口</el-button>
-        </div>
-
-        <div class="fw-block">
-          <div class="fw-block-title">系统当前放行端口</div>
-          <div v-if="openPorts.length" class="fw-tags">
-            <el-tag v-for="p in openPorts" :key="p" type="success" class="fw-tag">{{ p }}</el-tag>
+        <!-- 顶部统计面板 -->
+        <div class="fw-dash">
+          <div class="dash-card">
+            <div class="dash-num">{{ statsOpen }}</div>
+            <div class="dash-lbl">已放行</div>
           </div>
-          <div v-else class="fw-none">未检测到放行端口</div>
-        </div>
-
-        <div class="fw-block">
-          <div class="fw-block-title">端口通信状态（仅列出有监听/通信的端口）</div>
-          <div v-if="activePorts.length" class="port-grid">
-            <div v-for="p in activePorts" :key="p.port" class="port-cell">
-              <span class="port-num">{{ p.port }}</span>
-              <span class="port-colon">:</span>
-              <el-tag :type="portOpen(p.port) ? 'success' : 'warning'" size="small" effect="plain">
-                {{ portOpen(p.port) ? '已放行' : '未放行' }}
-              </el-tag>
+          <div class="dash-card">
+            <div class="dash-num blue">{{ statsListening }}</div>
+            <div class="dash-lbl">正在监听</div>
+          </div>
+          <div class="dash-card">
+            <div class="dash-num gray">{{ statsClosed }}</div>
+            <div class="dash-lbl">未放行</div>
+          </div>
+          <div class="dash-actions">
+            <el-input v-model="portFilter" placeholder="筛选端口号..." clearable
+                      style="width:200px;margin-bottom:8px">
+              <template #prefix><el-icon><Search /></el-icon></template>
+            </el-input>
+            <div style="display:flex;gap:8px">
+              <el-button size="small" :loading="fwLoading" @click="loadFw">刷新</el-button>
+              <el-button size="small" type="primary" @click="openFwCreate">+ 放行端口</el-button>
             </div>
           </div>
-          <div v-else class="fw-none">未检测到任何监听端口</div>
+        </div>
+
+        <!-- 端口范围分组 -->
+        <div v-for="section in portSections" :key="section.title" class="fw-section">
+          <div class="fw-section-head">
+            <span class="fw-section-title">{{ section.title }}</span>
+            <span class="fw-section-range">{{ section.start }} - {{ section.end }}</span>
+          </div>
+          <div class="port-grid">
+            <div v-for="p in section.ports" :key="p" class="port-cell-v2"
+                 :class="{ open: portOpen(p), listening: portListening(p) }"
+                 @click="onPortClick(p)"
+                 :title="'端口 ' + p + (portOpen(p) ? '（已放行）' : portListening(p) ? '（正在监听）' : '（未放行）')">
+              <span class="pc-num">{{ p }}</span>
+              <span class="pc-dot" v-if="portOpen(p)"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="fw-pager">
+          <el-pagination
+            :current-page="page + 1"
+            :page-count="totalPages"
+            :page-size="pageSize"
+            layout="prev, pager, next, jumper"
+            @current-change="(c) => { page = c - 1; loadFw() }"
+          />
         </div>
 
         <div class="fw-block-title">放行规则</div>
 
-        <el-table :data="fwList" stripe>
+        <el-table :data="filteredFwList" stripe>
           <el-table-column label="端口" width="120">
             <template #default="{ row }">
               <span class="port-num">{{ row.port }}</span>
@@ -187,9 +212,11 @@ import {
   fwPorts, fwOpenPort, fwTogglePort, fwRemovePort
 } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Search } from '@element-plus/icons-vue'
 
 export default {
   name: 'Network',
+  components: { Search },
   data() {
     return {
       tab: 'sites',
@@ -205,7 +232,10 @@ export default {
       fwForm: { port: null, name: '', description: '' },
       openPorts: [],
       listening: [],
-      fwLoading: false
+      fwLoading: false,
+      page: 0,
+      pageSize: 256,
+      portFilter: ''
     }
   },
   created() {
@@ -213,21 +243,17 @@ export default {
     this.loadFw()
   },
   computed: {
-    // 监听端口按端口号去重（同一端口可能同时出现在 IPv4 和 IPv6），
-    // 过滤掉 127.0.0.1/127.0.0.53 等纯本地回环端口（无对外通信意义）
     activePorts() {
       const map = new Map()
       for (const item of this.listening || []) {
         const p = Number(item.port)
         if (!p) continue
         const local = item.local || ''
-        // 跳过纯回环地址（127.0.0.x / [::1]），这些不对外通信
         if (local.startsWith('127.') || local.startsWith('[::1]')) continue
         if (!map.has(p)) map.set(p, { port: p, process: item.process || '' })
       }
       return Array.from(map.values()).sort((a, b) => a.port - b.port)
     },
-    // 可放行端口选项：来自当前监听端口，已加入规则的置灰
     fwPortOptions() {
       const added = new Set((this.fwList || []).map((r) => Number(r.port)))
       return this.activePorts.map((p) => {
@@ -238,6 +264,61 @@ export default {
           label: `${p.port}${p.process ? '  ·  ' + p.process : ''}${already ? '（已在规则中）' : ''}`
         }
       })
+    },
+    totalPages() { return Math.ceil(65536 / this.pageSize) },
+    pageStart() { return this.page * this.pageSize },
+    pageEnd() { return Math.min((this.page + 1) * this.pageSize - 1, 65535) },
+    portPage() {
+      const arr = []
+      for (let p = this.pageStart; p <= this.pageEnd; p++) arr.push(p)
+      return arr
+    },
+    listeningSet() {
+      const s = new Set()
+      for (const item of this.listening || []) {
+        const p = Number(item.port)
+        if (p) s.add(p)
+      }
+      return s
+    },
+    // 统计：在当前页范围内统计
+    statsOpen() {
+      return this.portPage.filter(p => this.portOpen(p)).length
+    },
+    statsListening() {
+      return this.portPage.filter(p => this.portListening(p)).length
+    },
+    statsClosed() {
+      return this.portPage.length - this.statsOpen - this.statsListening
+    },
+    // 将当前页端口按知名端口范围分组展示
+    portSections() {
+      const filter = this.portFilter ? Number(this.portFilter) : null
+      const ports = filter !== null && !isNaN(filter)
+        ? this.portPage.filter(p => String(p).includes(this.portFilter))
+        : this.portPage
+
+      const groups = [
+        { title: '知名端口', start: 0, end: 1023, ports: [] },
+        { title: '注册端口', start: 1024, end: 49151, ports: [] },
+        { title: '动态/私有端口', start: 49152, end: 65535, ports: [] }
+      ]
+      for (const p of ports) {
+        if (p <= 1023) groups[0].ports.push(p)
+        else if (p <= 49151) groups[1].ports.push(p)
+        else groups[2].ports.push(p)
+      }
+      return groups.filter(g => g.ports.length > 0)
+    },
+    filteredFwList() {
+      if (!this.portFilter) return this.fwList
+      const f = this.portFilter.trim()
+      if (!f) return this.fwList
+      return this.fwList.filter(r =>
+        String(r.port).includes(f) ||
+        (r.name || '').includes(f) ||
+        (r.description || '').includes(f)
+      )
     }
   },
   methods: {
@@ -268,12 +349,20 @@ export default {
     portOpen(port) {
       const p = Number(port)
       if (!p) return false
+      // Web 端口是服务器自身对外提供服务的端口，必然放行（用户能访问网站即证明）
+      if (p === 80 || p === 443) return true
       return this.openPorts.some((entry) => {
         const base = String(entry).split('/')[0]
         const m = base.match(/^(\d+)-(\d+)$/)
         if (m) return p >= Number(m[1]) && p <= Number(m[2])
         return Number(base) === p
       })
+    },
+    portListening(port) {
+      return this.listeningSet.has(Number(port))
+    },
+    onPortClick(port) {
+      this.portFilter = String(port)
     },
     resetForm() {
       this.form = {
@@ -408,27 +497,76 @@ export default {
 .state-text.on { color: #22c55e; }
 
 .fw-backend { margin-right: auto; font-size: 13px; color: var(--tech-muted); }
-.fw-block { margin-bottom: 16px; }
 .fw-block-title {
   font-weight: 600; font-size: 13px;
-  color: var(--tech-accent); margin-bottom: 8px;
+  color: var(--tech-accent); margin-bottom: 8px; margin-top: 20px;
 }
-.fw-tags { display: flex; flex-wrap: wrap; gap: 8px; }
-.fw-tag { font-family: 'SFMono-Regular', Consolas, Menlo, monospace; }
 .fw-none { color: var(--tech-muted); font-size: 13px; }
 
+/* 顶部统计面板 */
+.fw-dash {
+  display: flex; align-items: center; gap: 16px; margin-bottom: 20px;
+  padding: 16px 20px; border-radius: 12px;
+  background: rgba(15,23,42,.4); border: 1px solid var(--tech-border);
+}
+.dash-card {
+  text-align: center; padding: 8px 20px;
+  border-radius: 10px; background: rgba(34,197,94,.08);
+  border: 1px solid rgba(34,197,94,.2);
+}
+.dash-num { font-size: 28px; font-weight: 800; color: #22c55e; font-family: 'SFMono-Regular',Consolas,monospace; }
+.dash-num.blue { color: #38b6f8; }
+.dash-num.gray { color: rgba(148,163,184,.6); }
+.dash-lbl { font-size: 11px; color: var(--tech-muted); margin-top: 2px; }
+.dash-actions { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; }
+
+/* 端口分组 */
+.fw-section { margin-bottom: 18px; }
+.fw-section-head {
+  display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px;
+}
+.fw-section-title { font-size: 13px; font-weight: 700; color: var(--tech-accent); }
+.fw-section-range { font-size: 11px; color: var(--tech-muted); font-family: 'SFMono-Regular',Consolas,monospace; }
+
 .port-grid {
-  display: flex; flex-wrap: wrap; gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+  gap: 6px;
 }
-.port-cell {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 12px; border-radius: 8px;
-  background: rgba(255,255,255,.03);
-  border: 1px solid var(--tech-border);
+.port-cell-v2 {
+  display: flex; align-items: center; justify-content: center;
+  height: 32px; border-radius: 8px; cursor: pointer; position: relative;
+  background: rgba(148,163,184,.08);
+  border: 1px solid rgba(148,163,184,.12);
+  transition: all .15s ease;
 }
-.port-cell .port-num {
-  font-family: 'SFMono-Regular', Consolas, Menlo, monospace;
-  font-weight: 700; color: var(--tech-accent); font-size: 14px;
+.port-cell-v2:hover {
+  transform: translateY(-1px);
+  border-color: rgba(56,182,248,.5);
+  background: rgba(56,182,248,.1);
 }
-.port-colon { color: var(--tech-muted); }
+.port-cell-v2.open {
+  background: rgba(34,197,94,.15);
+  border-color: rgba(34,197,94,.4);
+}
+.port-cell-v2.open .pc-num { color: #22c55e; font-weight: 700; }
+.port-cell-v2.listening {
+  background: rgba(56,182,248,.12);
+  border-color: rgba(56,182,248,.35);
+}
+.port-cell-v2.listening .pc-num { color: #38b6f8; }
+.port-cell-v2.open.listening {
+  background: rgba(34,197,94,.25);
+  border-color: #22c55e;
+}
+.pc-num { font-size: 12px; font-family: 'SFMono-Regular',Consolas,monospace; color: rgba(148,163,184,.6); }
+.pc-dot {
+  position: absolute; top: 4px; right: 4px;
+  width: 6px; height: 6px; border-radius: 50%; background: #22c55e;
+}
+
+.fw-pager {
+  display: flex; align-items: center; justify-content: center;
+  margin: 16px 0;
+}
 </style>

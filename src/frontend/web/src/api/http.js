@@ -1,5 +1,6 @@
 ﻿import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import router from '../router'
 import { useAuthStore } from '../store/auth'
 
 // 统一 axios 实例：携带 JWT，统一错误提示
@@ -60,12 +61,6 @@ function notifyError(hint, type) {
   ElMessage({ type: type || 'error', message: hint })
 }
 
-// 动态获取 router，避免顶部 import 造成循环依赖（router → auth → api → http → router）
-async function getRouter() {
-  const mod = await import('../router')
-  return mod.default
-}
-
 // ===== 自动刷新 token：401 时先用 refreshToken 换新 token，成功则重放原请求 =====
 let refreshing = null
 let pendingQueue = []
@@ -122,13 +117,10 @@ http.interceptors.response.use(
           auth0.clear()
           // 只有之前有登录态的用户才跳登录页；未登录访问公开页面静默降级
           if (wasLoggedIn) {
-            try {
-              const r = await getRouter()
-              if (r.currentRoute.value.path !== '/login') {
-                r.push('/login')
-                ElMessage.warning('登录已失效，请重新登录')
-              }
-            } catch (_) {}
+            if (router.currentRoute.value.path !== '/login') {
+              router.push('/login')
+              ElMessage.warning('登录已失效，请重新登录')
+            }
           }
           return Promise.reject(body)
         }
@@ -160,13 +152,10 @@ http.interceptors.response.use(
         auth0.clear()
         // 只有之前有登录态的用户才跳登录页；未登录访问公开页面静默降级
         if (wasLoggedIn) {
-          try {
-            const r = await getRouter()
-            if (r.currentRoute.value.path !== '/login') {
-              r.push('/login')
-              ElMessage.warning('登录已失效，请重新登录')
-            }
-          } catch (_) {}
+          if (router.currentRoute.value.path !== '/login') {
+            router.push('/login')
+            ElMessage.warning('登录已失效，请重新登录')
+          }
         }
         return Promise.reject(error)
       }
