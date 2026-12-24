@@ -21,7 +21,7 @@ from crawler import (
 BACKEND_URL = os.environ.get('LEADAPP_BACKEND', 'http://evwang.top')
 
 # DeepSeek 大模型调用走 llm_server 网关（密钥只存在服务端，前端不持有 key）
-# 前端只调主服务 /api/v1/llm/chat，主服务透传到 llm_server(8005)，再转发到上游 DeepSeek
+# 前端只调主服务 /api/v1/llm/chat，主服务透传到 llm_server(8004)，再转发到上游 DeepSeek
 # source 标识 "leadapp" → llm_server 判断为免费（已在 lead_server 付过抓取额度）
 
 # ============ 颜色主题 ============
@@ -103,7 +103,7 @@ async def backend_consume(token: str, keyword: str, platforms: list):
 
 async def analyze_leads_with_deepseek(token: str, leads: list):
     """调 llm_server 网关从命中评论中提取结构化线索表格。
-    通过主服务 /api/v1/llm/chat 调用，主服务透传到 llm_server(8005)。
+    通过主服务 /api/v1/llm/chat 调用，主服务透传到 llm_server(8004)。
     返回 (ok, rows)  rows = [{'user','contact','content'}, ...]
     """
     if not leads:

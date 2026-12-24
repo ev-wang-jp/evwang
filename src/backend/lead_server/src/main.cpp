@@ -86,7 +86,7 @@ int run(int port, const std::string& bind, const std::string& dataRoot,
 }  // namespace evwang
 
 int main(int argc, char** argv) {
-    int port = 8004;
+    int port = 8003;
     bool portSet = false;
     std::string bind = "0.0.0.0";
     std::string dataRoot = "/home/user/data";
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
         } else if (a == "--jwt-secret") {
             jwtSecret = next();
         } else if (a == "--help" || a == "-h") {
-            std::cout << "lead_server [--port 8004] [--bind 0.0.0.0]"
+            std::cout << "lead_server [--port 8003] [--bind 0.0.0.0]"
                          " [--data-root /home/user/data] [--jwt-secret xxx]\n";
             return 0;
         }

@@ -22,6 +22,10 @@ add_executable(wlang
     frontend/lexer.cpp
     frontend/parser.cpp
     frontend/typecheck.cpp
+    ir/ir.cpp
+    ir/ir_opt.cpp
+    ir/regalloc.cpp
+    ir/dwarf.cpp
     passes/fold.cpp
     passes/monomorph.cpp
     passes/deadcode.cpp
@@ -39,6 +43,7 @@ add_executable(wlang
 
 target_include_directories(wlang PRIVATE
     frontend
+    ir
     backend/x86_64
     backend/arm64_linux
     backend/c

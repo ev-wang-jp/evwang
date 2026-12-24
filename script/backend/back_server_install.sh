@@ -143,6 +143,10 @@ http.port        = 80
 http.stock_port  = 8000
 http.language_port = 8001
 http.meal_port  = 8002
+http.lead_port  = 8003
+http.llm_port    = 8004
+http.chess_port  = 8005
+http.video_port  = 8006
 http.static_root = $ROOT/web
 jwt_secret       = $JWT_SECRET
 EOF
@@ -168,10 +172,14 @@ else
     echo 'http.language_port = 8001' >> "$ROOT/config/config.conf"
   grep -q '^http.meal_port' "$ROOT/config/config.conf" || \
     echo 'http.meal_port = 8002' >> "$ROOT/config/config.conf"
+  grep -q '^http.lead_port' "$ROOT/config/config.conf" || \
+    echo 'http.lead_port = 8003' >> "$ROOT/config/config.conf"
+  grep -q '^http.llm_port' "$ROOT/config/config.conf" || \
+    echo 'http.llm_port = 8004' >> "$ROOT/config/config.conf"
   grep -q '^http.chess_port' "$ROOT/config/config.conf" || \
-    echo 'http.chess_port = 8006' >> "$ROOT/config/config.conf"
+    echo 'http.chess_port = 8005' >> "$ROOT/config/config.conf"
   grep -q '^http.video_port' "$ROOT/config/config.conf" || \
-    echo 'http.video_port = 8007' >> "$ROOT/config/config.conf"
+    echo 'http.video_port = 8006' >> "$ROOT/config/config.conf"
 fi
 
 # ---- 6. systemd 单元 ----

@@ -19,7 +19,11 @@ systemd 托管 `main_server.service`。
                         ├─ 静态托管（前端 dist/）
                         ├─ /api/v1/assistant/stock/* ──▶ stock_server :8000
                         ├─ /api/v1/language/*       ──▶ language_server :8001
-                        └─ /api/v1/meal/*           ──▶ meal_server :8002
+                        ├─ /api/v1/meal/*           ──▶ meal_server :8002
+                        ├─ /api/v1/lead/*           ──▶ lead_server :8003
+                        ├─ /api/v1/llm/*            ──▶ llm_server :8004
+                        ├─ /api/v1/chess/*          ──▶ chess_server :8005
+                        └─ /api/v1/videos/*        ──▶ video_server :8006
 ```
 
 **主服务是唯一对外入口**，子服务端口不暴露。主服务对转发路径统一鉴权后透传，
@@ -111,10 +115,14 @@ http.port          = 80
 http.stock_port    = 8000       # 主服务代理目标 + stock_server 监听
 http.language_port = 8001       # 主服务代理目标 + language_server 监听
 http.meal_port     = 8002       # 主服务代理目标 + meal_server 监听
+http.lead_port     = 8003       # 主服务代理目标 + lead_server 监听
+http.llm_port      = 8004       # 主服务代理目标 + llm_server 监听
+http.chess_port    = 8005       # 主服务代理目标 + chess_server 监听
+http.video_port    = 8006       # 主服务代理目标 + video_server 监听
 jwt_secret         = xxx        # 与子服务共享
 ```
 
-`stock_target` / `language_target` / `meal_target` 留空时自动按端口拼 `http://127.0.0.1:<port>`；
+`stock_target` / `language_target` / `meal_target` / `lead_target` / `llm_target` / `chess_target` / `video_target` 留空时自动按端口拼 `http://127.0.0.1:<port>`；
 跨主机部署时才显式指定。子服务未传 `--port` / `--jwt-secret` 时自动从同一份配置读。
 
 ## 4. 鉴权与响应格式
@@ -244,6 +252,10 @@ jwt_secret         = xxx        # 与子服务共享
 | `/api/v1/assistant/stock/{quote,list}` | stock_server :8000 | [backend-stock.md](backend-stock.md) |
 | `/api/v1/language/{sets,ranking,progress,quiz}` | language_server :8001 | [backend-language.md](backend-language.md) |
 | `/api/v1/meal/{ping,dishes,dishes/{id}/click}` | meal_server :8002 | [backend-meal.md](backend-meal.md) |
+| `/api/v1/lead/*` | lead_server :8003 | 主服务转发（用量控制） |
+| `/api/v1/llm/*` | llm_server :8004 | 主服务转发（AI 网关） |
+| `/api/v1/chess/{new,move,state}` | chess_server :8005 | [backend-chess.md](backend-chess.md) |
+| `/api/v1/videos/{,play,stream}` | video_server :8006 | [backend-video.md](backend-video.md) |
 | `/api/v1/language/internal/*` | —（直接返回 404，外部不可调用） | 主服务内部接口 |
 
 > meal_server 未启动时，主服务返回统一友好提示「餐品服务暂不可用，请稍后重试」，

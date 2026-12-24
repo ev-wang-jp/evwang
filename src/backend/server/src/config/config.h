@@ -30,18 +30,18 @@ struct HttpConfig {
     int meal_port = 8002;
     std::string meal_target = "";
     // 独立获客用量服务（lead_server）监听端口，同上。
-    int lead_port = 8004;
+    int lead_port = 8003;
     std::string lead_target = "";
     // 独立大模型网关服务（llm_server）监听端口，同上。
     // 所有 AI 调用统一走此服务，密钥只存在 llm_server 侧；
     // 免费/收费由 source 标识判断（如 leadapp 已在 lead_server 付过费，此处免费）。
-    int llm_port = 8005;
+    int llm_port = 8004;
     std::string llm_target = "";
     // 独立五子棋服务（chess_server）监听端口
-    int chess_port = 8006;
+    int chess_port = 8005;
     std::string chess_target = "";
     // 独立视频点播服务（video_server）监听端口
-    int video_port = 8007;
+    int video_port = 8006;
     std::string video_target = "";
 };
 

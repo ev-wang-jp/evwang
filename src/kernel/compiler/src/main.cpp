@@ -1,6 +1,10 @@
 #include "frontend/lexer.h"
 #include "frontend/parser.h"
 #include "frontend/typecheck.h"
+#include "ir/ir.h"
+#include "ir/ir_opt.h"
+#include "ir/regalloc.h"
+#include "ir/dwarf.h"
 #include "passes/fold.h"
 #include "passes/monomorph.h"
 #include "passes/deadcode.h"
@@ -177,6 +181,7 @@ static void usage() {
     std::cout << "\noptions:\n";
     std::cout << "  -o <path>    specify output file path\n";
     std::cout << "  -dump-toks   dump lexer tokens (debug)\n";
+    std::cout << "  -dump-ir     dump SSA IR (debug)\n";
     std::cout << "  -g           emit .sym/.line/.meta debug info (for wdb)\n";
     std::cout << "  -platform    [DEPRECATED] kept for compat; use -target\n";
 }
@@ -186,7 +191,7 @@ int main(int argc, char** argv) {
 
     std::string input, output;
     std::string target = "";
-    bool emitC = false, dumpToks = false, dumpAsm = false;
+    bool emitC = false, dumpToks = false, dumpAsm = false, shouldDumpIR = false;
     bool debugInfo = false;
     bool safeMode = false, threadMode = false, exceptMode = false;
 #ifdef _WIN32
@@ -206,6 +211,7 @@ int main(int argc, char** argv) {
         else if (args[i] == "-emit-c") { emitC = true; target = "c"; }
         else if (args[i] == "-dump-toks") dumpToks = true;
         else if (args[i] == "-dump-asm") dumpAsm = true;
+        else if (args[i] == "-dump-ir") shouldDumpIR = true;
         else if (args[i] == "-safe") safeMode = true;
         else if (args[i] == "-thread") threadMode = true;
         else if (args[i] == "-except") exceptMode = true;
@@ -284,6 +290,35 @@ int main(int argc, char** argv) {
     eliminateDeadCode(m);
     eliminateDeadStores(m);
     staticAnalysis(m);
+
+    // ---- AST → SSA IR lowering ----
+    IRModule irMod;
+    {
+        Lowerer lowerer(irMod);
+        std::string lerr;
+        if (!lowerer.lower(m, lerr)) {
+            std::cerr << "ir lowering error: " << lerr << "\n";
+            return 1;
+        }
+    }
+
+    // ---- IR 优化 pass ----
+    runIRPasses(irMod);
+
+    // ---- 寄存器分配 ----
+    {
+        RegisterAllocator allocator(irMod);
+        allocator.allocate();
+    }
+
+    if (shouldDumpIR) {
+        std::cout << dumpIR(irMod);
+        if (debugInfo) {
+            DwarfGenerator dwarf(irMod);
+            std::cout << "\n" << dwarf.emitAll();
+        }
+        return 0;
+    }
 
     if (target == "c") {
         std::string err;

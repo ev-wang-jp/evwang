@@ -1,6 +1,6 @@
 # 视频点播服务（video_server）
 
-独立子服务，运行在 `:8007`，负责扫描视频目录、提供视频流（支持 HTTP Range）。
+独立子服务，运行在 `:8006`，负责扫描视频目录、提供视频流（支持 HTTP Range）。
 主服务 `:80` 反向代理，同时负责扣费逻辑（扣用户点数 + 写 points_log）。
 
 ## 防下载保护机制
@@ -25,7 +25,7 @@
        ↓
 前端 <video :src="stream_url">
        ↓
-主服务 GET /api/v1/videos/stream?token=xxx  →  转发到 video_server :8007
+主服务 GET /api/v1/videos/stream?token=xxx  →  转发到 video_server :8006
        ↓
 video_server 验证 JWT + 强制 Range  →  返回视频片段（206）
 ```
@@ -63,7 +63,7 @@ video_server 验证 JWT + 强制 Range  →  返回视频片段（206）
 bash script/backend/back_video_server_build.sh
 
 # 手动启动
-./output/backend/video_server --port 8007 \
+./output/backend/video_server --port 8006 \
     --jwt-secret <your_secret> \
     --videos-dir /home/user/data/res/files/videos
 ```
@@ -72,8 +72,8 @@ bash script/backend/back_video_server_build.sh
 
 `config.conf` 中：
 ```ini
-http.video_port = 8007
-# http.video_target = http://127.0.0.1:8007
+http.video_port = 8006
+# http.video_target = http://127.0.0.1:8006
 ```
 
 ## 前端入口

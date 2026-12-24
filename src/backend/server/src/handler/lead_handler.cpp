@@ -23,7 +23,7 @@ http::Response errJson(int status, int code, const std::string& msg) {
     return http::Response::json(status, j.dump());
 }
 
-// 转发到独立获客用量服务（lead_server，端口 8004）：只负责用量控制
+// 转发到独立获客用量服务（lead_server，端口 8003）：只负责用量控制
 // （配额扣减/查询），不涉及获客爬虫业务。
 // 逻辑已摘出到 lead_server 子服务，主服务只保留统一鉴权入口与路径透传，前端/桌面端
 // 无需感知地址变化。Authorization 头一并透传，lead_server 用同一 jwt_secret

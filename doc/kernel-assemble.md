@@ -45,6 +45,10 @@ bash script/kernel/kernel_assemble_build.sh
 2. 种子编译器自举编译 `src_w/frontend/parser.w` → 最终**自举编译器**
 3. 清理中间产物（`build/` 缓存与种子编译器），只保留最终产物
 
+**调试选项：**
+- `-dump-ir`：输出 SSA IR 中间表示（工业级编译器核心）
+- `-g`：生成 DWARF 调试信息（`.debug_info` / `.debug_line`）
+
 **最终产物（仅此一个）：**
 
 | 平台 | 产物 |
@@ -853,6 +857,54 @@ kernel/compiler/
 - 指针算术放宽：`Ptr` 与整数之间的加减运算不再报错（内核 mmu/页表操作必需）
 - 整数 0 → 指针/字符串兼容（null 赋值）
 - `wstring` ↔ `wptr` 互相兼容
+
+---
+
+## 十八、工业级编译器架构（SSA IR）
+
+本轮改造将 wlang 从"玩具编译器"升级为"工业级编译器"，核心是引入 **SSA 中间表示**。
+
+### 架构对比
+
+| 维度 | 改造前（玩具级） | 改造后（工业级） |
+|------|-----------------|-----------------|
+| 中间表示 | 无，直接在 AST 上做优化 | 独立 SSA IR（`ir/`） |
+| 优化 pass | AST 层面（fold/cse/deadstore） | IR 层面（常量折叠/CSE/死代码消除） |
+| 控制流分析 | 无 | CFG（基本块+跳转边） |
+| 寄存器分配 | 固定 4 个寄存器 | 线性扫描分配器（13 个物理寄存器） |
+| 调试信息 | 简单行号表 | DWARF `.debug_info`/`.debug_line` |
+
+### 新增模块
+
+```
+ir/
+├── ir.h        # SSA IR 核心定义（Op/Value/Instruction/BasicBlock/Function/IRModule/IRBuilder/Lowerer）
+├── ir.cpp      # IRBuilder 实现 + AST→SSA Lowerer + IR 调试打印
+├── ir_opt.h    # IR 优化 pass 声明
+├── ir_opt.cpp  # 死指令消除/常量折叠/局部值编号
+├── regalloc.h  # 线性扫描寄存器分配器声明
+├── regalloc.cpp # 活跃区间分析 + 线性扫描分配
+├── dwarf.h     # DWARF 调试信息生成器声明
+└── dwarf.cpp    # .debug_info / .debug_line 段生成
+```
+
+### 编译管线
+
+```
+Lexer → Parser → TypeCheck → [AST 优化 pass 链]
+     → AST→SSA Lowering → [IR 优化 pass 链]
+     → 线性扫描寄存器分配 → Codegen → 目标文件
+```
+
+### 调试命令
+
+```bash
+# 查看 SSA IR
+wlang_win input.w -dump-ir
+
+# 查看 IR + DWARF 调试信息
+wlang_win input.w -dump-ir -g
+```
 - `u8` 与指针/字符串兼容（u8 数组作字符串缓冲）
 
 **C 后端 codegen**（`backend/c/codegen.cpp`）：

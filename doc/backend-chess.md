@@ -1,13 +1,13 @@
 # 五子棋服务（chess_server）
 
-独立子服务，运行在 `:8006`，主服务 `:80` 反向代理 `/api/v1/chess/*` 到此服务。
+独立子服务，运行在 `:8005`，主服务 `:80` 反向代理 `/api/v1/chess/*` 到此服务。
 
 ## 架构
 
 ```
 前端 Chess.vue
   ↓
-主服务 /api/v1/chess/new | /move | /state  →  chess_server :8006
+主服务 /api/v1/chess/new | /move | /state  →  chess_server :8005
   ↓
 内存中的 15×15 棋盘 + 简化 AI（评分法）
 ```
@@ -27,15 +27,15 @@
 bash script/backend/back_chess_server_build.sh
 
 # 手动启动（systemd 自动启动时无需手动）
-./output/backend/chess_server --port 8006 --jwt-secret <your_secret>
+./output/backend/chess_server --port 8005 --jwt-secret <your_secret>
 ```
 
 ## 配置
 
 `config.conf` 中：
 ```ini
-http.chess_port = 8006
-# http.chess_target = http://127.0.0.1:8006  # 留空自动拼接
+http.chess_port = 8005
+# http.chess_target = http://127.0.0.1:8005  # 留空自动拼接
 ```
 
 ## 前端入口
