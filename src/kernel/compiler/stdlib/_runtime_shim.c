@@ -577,11 +577,11 @@ int   w_img_save_bmp(const char* p, int w, int h, int c, void* d) {
 #undef WLANG_WEAK
 
 /* ============================================================
- *  ZLIB — 自实现最小 zlib 格式（DEFLATE stored block, BTYPE=00）
- *  与 git 对象互操作：wit 写出的对象 = 合法 zlib 流，git 可解压读取。
- *  说明：stored block 不压缩体积，但格式完全合法。
- *        解压端仅支持 stored block（即 wit 自己写出的对象）；
- *        git 默认的 dynamic-Huffman 压缩对象需完整 inflate，留待后续。
+ *  ZLIB — 自实现 zlib 格式（压缩 stored / 解压完整 inflate）
+ *  压缩端：DEFLATE stored block（BTYPE=00），合法 zlib 流，git 可解压读取。
+ *  解压端：完整 RFC 1951 inflate，支持 stored / fixed-Huffman / dynamic-Huffman。
+ *  因此可读取 git 对象与 packfile（含 Huffman 压缩流）。
+ *
  * ============================================================ */
 
 /* Adler-32 校验（zlib 流末尾必带，mod 65521） */
@@ -632,29 +632,257 @@ int w_zlib_compress(const unsigned char* src, int srclen, unsigned char* dst, in
     return pos;
 }
 
-/* 解压：仅支持 stored block（wit 自己写出的对象）。
- * 返回原始数据长度，<0 失败（-2=非 stored block，-3=LEN/NLEN 不匹配）。 */
+/* ============================================================
+ *  INFLATE — 完整 RFC 1951 DEFLATE 解压
+ *  支持 stored(00) / fixed-Huffman(01) / dynamic-Huffman(10)
+ *  这是读取 git 对象与 packfile 的命门。
+ * ============================================================ */
+
+typedef struct {
+    const unsigned char *data;
+    int len;
+    int pos;
+    unsigned int buf;
+    int bitcnt;
+} w_br;
+
+static void w_br_init(w_br *br, const unsigned char *data, int len) {
+    br->data = data; br->len = len; br->pos = 0; br->buf = 0; br->bitcnt = 0;
+}
+
+static int w_br_refill(w_br *br, int n) {
+    while (br->bitcnt < n) {
+        if (br->pos >= br->len) return -1;
+        br->buf |= ((unsigned int)br->data[br->pos++]) << br->bitcnt;
+        br->bitcnt += 8;
+    }
+    return 0;
+}
+
+static int w_br_read(w_br *br, int n, unsigned int *out) {
+    if (w_br_refill(br, n) < 0) return -1;
+    *out = br->buf & ((1u << n) - 1);
+    br->buf >>= n;
+    br->bitcnt -= n;
+    return 0;
+}
+
+typedef struct {
+    short *count;
+    short *symbol;
+} w_huff;
+
+static short _w_litlen_count[16];
+static short _w_litlen_symbol[288];
+static short _w_dist_count[16];
+static short _w_dist_symbol[32];
+static w_huff _w_litlen = { _w_litlen_count, _w_litlen_symbol };
+static w_huff _w_dist   = { _w_dist_count,   _w_dist_symbol };
+
+static unsigned char _w_lengths[288 + 32];
+static unsigned char _w_cl_lengths[19];
+
+static int w_huff_build(w_huff *h, const unsigned char *lengths, int nsymbol) {
+    short offs[16];
+    int i;
+    for (i = 0; i < 16; i++) h->count[i] = 0;
+    for (i = 0; i < nsymbol; i++) h->count[lengths[i]]++;
+    if (h->count[0] == nsymbol) return 0;
+    offs[0] = 0;
+    for (i = 1; i < 16; i++) offs[i] = offs[i - 1] + h->count[i - 1];
+    for (i = 0; i < nsymbol; i++) {
+        if (lengths[i] != 0) h->symbol[offs[lengths[i]]++] = (short)i;
+    }
+    return 0;
+}
+
+static int w_huff_decode(w_br *br, const w_huff *h) {
+    unsigned int code = 0, first = 0;
+    int index = 0, len;
+    for (len = 1; len < 16; len++) {
+        unsigned int bit;
+        if (w_br_read(br, 1, &bit) < 0) return -1;
+        code |= bit;
+        if (code - first < (unsigned int)h->count[len]) {
+            return h->symbol[index + (code - first)];
+        }
+        index += h->count[len];
+        first += h->count[len];
+        first <<= 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+static const int _w_length_base[29] = {
+    3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
+};
+static const int _w_length_extra[29] = {
+    0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
+};
+static const int _w_dist_base[30] = {
+    1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
+    1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
+};
+static const int _w_dist_extra[30] = {
+    0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
+};
+static const int _w_cl_order[19] = {
+    16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15
+};
+
+static int w_inflate_block(w_br *br, unsigned char *dst, int *dstpos, int dstcap) {
+    unsigned int bit;
+    int bfinal, btype;
+    int i;
+
+    if (w_br_read(br, 1, &bit) < 0) return -1;
+    bfinal = bit;
+    if (w_br_read(br, 2, &bit) < 0) return -1;
+    btype = bit;
+
+    if (btype == 0) {
+        br->buf = 0; br->bitcnt = 0;
+        {
+            unsigned int len, nlen;
+            if (br->pos + 4 > br->len) return -1;
+            len  = br->data[br->pos] | (br->data[br->pos + 1] << 8);
+            nlen = br->data[br->pos + 2] | (br->data[br->pos + 3] << 8);
+            br->pos += 4;
+            if ((len ^ 0xFFFF) != nlen) return -1;
+            if (*dstpos + (int)len > dstcap) return -1;
+            if (br->pos + (int)len > br->len) return -1;
+            for (i = 0; i < (int)len; i++) dst[*dstpos + i] = br->data[br->pos + i];
+            *dstpos += len;
+            br->pos += len;
+        }
+        return bfinal;
+    }
+
+    if (btype == 1) {
+        unsigned char lens[288];
+        for (i = 0; i < 144; i++) lens[i] = 8;
+        for (; i < 256; i++) lens[i] = 9;
+        for (; i < 280; i++) lens[i] = 7;
+        for (; i < 288; i++) lens[i] = 8;
+        w_huff_build(&_w_litlen, lens, 288);
+        {
+            unsigned char dlens[30];
+            for (i = 0; i < 30; i++) dlens[i] = 5;
+            w_huff_build(&_w_dist, dlens, 30);
+        }
+    } else if (btype == 2) {
+        unsigned int hlit, hdist, hclen;
+        int num_lit, num_dist;
+        short cl_count[16];
+        short cl_symbol[19];
+        w_huff cl_huff = { cl_count, cl_symbol };
+        int idx;
+        if (w_br_read(br, 5, &hlit) < 0) return -1;
+        if (w_br_read(br, 5, &hdist) < 0) return -1;
+        if (w_br_read(br, 4, &hclen) < 0) return -1;
+        num_lit  = (int)hlit + 257;
+        num_dist = (int)hdist + 1;
+        for (i = 0; i < 19; i++) _w_cl_lengths[i] = 0;
+        for (i = 0; i <= (int)hclen; i++) {
+            unsigned int v;
+            if (w_br_read(br, 3, &v) < 0) return -1;
+            _w_cl_lengths[_w_cl_order[i]] = (unsigned char)v;
+        }
+        w_huff_build(&cl_huff, _w_cl_lengths, 19);
+        idx = 0;
+        while (idx < num_lit + num_dist) {
+            int sym = w_huff_decode(br, &cl_huff);
+            if (sym < 0) return -1;
+            if (sym < 16) {
+                _w_lengths[idx++] = (unsigned char)sym;
+            } else if (sym == 16) {
+                unsigned int rep;
+                int v, k;
+                if (w_br_read(br, 2, &rep) < 0) return -1;
+                v = _w_lengths[idx - 1];
+                for (k = 0; k < (int)rep + 3; k++) _w_lengths[idx++] = (unsigned char)v;
+            } else if (sym == 17) {
+                unsigned int rep;
+                int k;
+                if (w_br_read(br, 3, &rep) < 0) return -1;
+                for (k = 0; k < (int)rep + 3; k++) _w_lengths[idx++] = 0;
+            } else {
+                unsigned int rep;
+                int k;
+                if (w_br_read(br, 7, &rep) < 0) return -1;
+                for (k = 0; k < (int)rep + 11; k++) _w_lengths[idx++] = 0;
+            }
+        }
+        w_huff_build(&_w_litlen, _w_lengths, num_lit);
+        w_huff_build(&_w_dist, _w_lengths + num_lit, num_dist);
+    } else {
+        return -1;
+    }
+
+    for (;;) {
+        int sym = w_huff_decode(br, &_w_litlen);
+        if (sym < 0) return -1;
+        if (sym == 256) break;
+        if (sym < 256) {
+            if (*dstpos >= dstcap) return -1;
+            dst[(*dstpos)++] = (unsigned char)sym;
+        } else {
+            int li = sym - 257;
+            int length, di, dist;
+            unsigned int extra;
+            if (li < 0 || li >= 29) return -1;
+            length = _w_length_base[li];
+            if (_w_length_extra[li]) {
+                if (w_br_read(br, _w_length_extra[li], &extra) < 0) return -1;
+                length += (int)extra;
+            }
+            di = w_huff_decode(br, &_w_dist);
+            if (di < 0 || di >= 30) return -1;
+            dist = _w_dist_base[di];
+            if (_w_dist_extra[di]) {
+                if (w_br_read(br, _w_dist_extra[di], &extra) < 0) return -1;
+                dist += (int)extra;
+            }
+            if (dist > *dstpos) return -1;
+            if (*dstpos + length > dstcap) return -1;
+            for (i = 0; i < length; i++) dst[*dstpos + i] = dst[*dstpos + i - dist];
+            *dstpos += length;
+        }
+    }
+    return bfinal;
+}
+
 int w_zlib_decompress(const unsigned char* src, int srclen, unsigned char* dst, int dstcap) {
-    int pos = 2; /* 跳过 zlib 头 2 字节 */
+    w_br br;
     int dstpos = 0;
-    if (srclen < 2) return -1;
-    while (pos < srclen - 4) { /* 末尾留 4 字节 Adler32 */
-        unsigned char b = src[pos++];
-        int bfinal = b & 1;
-        int btype = (b >> 1) & 3;
-        int len, nlen, k;
-        if (btype != 0) return -2;
-        if (pos + 4 > srclen) return -1;
-        len = src[pos] | (src[pos + 1] << 8);
-        nlen = src[pos + 2] | (src[pos + 3] << 8);
-        pos += 4;
-        if ((len ^ 0xFFFF) != nlen) return -3;
-        if (dstpos + len > dstcap) return -4;
-        if (pos + len > srclen - 4) return -1;
-        for (k = 0; k < len; k++) dst[dstpos + k] = src[pos + k];
-        dstpos += len;
-        pos += len;
-        if (bfinal) break;
+    if (srclen < 6) return -1;
+    w_br_init(&br, src + 2, srclen - 2 - 4);
+    for (;;) {
+        int r = w_inflate_block(&br, dst, &dstpos, dstcap);
+        if (r < 0) return -1;
+        if (r == 1) break;
     }
     return dstpos;
+}
+
+/* raw deflate 解压（packfile 内嵌对象用：无 zlib 头、无 Adler32 尾）。
+ * 返回解压输出长度；消费的输入字节数用 w_inflate_consumed_get() 取。<0 失败。 */
+static int _w_inflate_consumed = 0;
+
+int w_inflate_raw(const unsigned char* src, int srclen, unsigned char* dst, int dstcap) {
+    w_br br;
+    int dstpos = 0;
+    w_br_init(&br, src, srclen);
+    for (;;) {
+        int r = w_inflate_block(&br, dst, &dstpos, dstcap);
+        if (r < 0) return -1;
+        if (r == 1) break;
+    }
+    _w_inflate_consumed = br.pos;
+    return dstpos;
+}
+
+int w_inflate_consumed_get(void) {
+    return _w_inflate_consumed;
 }

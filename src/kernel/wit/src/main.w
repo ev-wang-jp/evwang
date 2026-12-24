@@ -18,6 +18,7 @@ import object;
 import index;
 import commit;
 import branch;
+import gitproto;
 
 w64 str_eq(wstring a, wstring b) {
     w64 i = 0;
@@ -54,6 +55,7 @@ w64 cmd_help() {
     println("  status            Show working tree status");
     println("  reset             Unstage all changes");
     println("  restore           Restore working tree from HEAD");
+  println("  clone <url>        Fetch objects from a remote repo");
     println("  help              Show this help");
     return 0;
 }
@@ -77,6 +79,7 @@ w32 main(w32 argc, wstring argv) {
     if (str_eq(cmd, "status") == 1) { return cmd_status(); }
     if (str_eq(cmd, "reset") == 1) { return cmd_reset(); }
     if (str_eq(cmd, "restore") == 1) { return cmd_restore(); }
+    if (str_eq(cmd, "clone") == 1) { return cmd_clone(argc, argv); }
     if (str_eq(cmd, "help") == 1) { return cmd_help(); }
 
     println("wit: unknown command: ");
