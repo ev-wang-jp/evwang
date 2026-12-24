@@ -1,87 +1,101 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>获客查询 Agent</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="topbar">
-    <div class="brand">
-      <span class="logo">evwang</span>
-      <span class="title">获客查询 Agent</span>
-    </div>
-    <div class="user-box">
-      <span class="username">{{ user }}</span>
-      <a href="/logout">退出</a>
-    </div>
-  </div>
+  <header class="topbar">
+    <span class="logo">获客查询 Agent</span>
+    <span class="muted">{{ user }}</span>
+    <a class="btn" href="/logout">退出</a>
+  </header>
 
-  <div class="container">
-    <div class="card">
-      <h2>新建获客任务</h2>
+  <main class="container">
+    {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+
+    <section class="card">
+      <h2>平台登录状态</h2>
+      <p class="muted">token 失效的平台请先重新扫码登录，否则抓取会跳过该平台。</p>
+      <div class="platform-grid">
+        {% for key, st in platform_status.items() %}
+        <div class="platform-item {{ 'ok' if st.logged_in else 'warn' }}">
+          <div class="platform-name">{{ st.name }}</div>
+          <div class="platform-badge">{{ '已登录' if st.logged_in else '未登录' }}</div>
+          <div class="platform-note">{{ st.note }}</div>
+          {% if key in ['douyin', 'kuaishou', 'xiaohongshu'] %}
+          <form method="post" action="/login/{{ key }}/start" class="inline">
+            <button type="submit" class="btn small">扫码登录</button>
+          </form>
+          <div class="login-state" id="login-{{ key }}"></div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>创建抓取任务</h2>
       <form method="post" action="/tasks">
-        <div class="form-row">
-          <label>关键词</label>
-          <input type="text" name="keyword" placeholder="如：装修、奶茶加盟、软件定制" required>
-        </div>
-        <div class="form-row">
-          <label>目标平台（逗号分隔）</label>
-          <input type="text" name="platforms" value="bilibili,douyin,kuaishou,xiaohongshu">
-          <div class="hint">bilibili, douyin, kuaishou, xiaohongshu</div>
-        </div>
-        <div class="form-row">
-          <label>命中意向词（每行一个）</label>
-          <textarea name="hit_keywords">多少钱
-怎么联系
-价格
-求联系方式</textarea>
-        </div>
-        <div class="form-row">
-          <label>单帖评论上限</label>
-          <input type="number" name="max_comments" value="50" min="10" max="500">
-        </div>
-        <div class="form-row">
-          <button type="submit" class="btn">开始获客查询</button>
-        </div>
-      </form>
-    </div>
+        <label>关键词</label>
+        <input name="keyword" type="text" placeholder="如：减肥训练营" required>
 
-    <div class="card">
-      <h2>任务记录</h2>
+        <label>平台（逗号分隔，可选 bilibili, douyin, kuaishou, xiaohongshu）</label>
+        <input name="platforms" type="text" placeholder="如：bilibili,douyin">
+
+        <label>命中意向词（每行一个，留空用默认）</label>
+        <textarea name="hit_keywords" rows="4" placeholder="多少钱&#10;怎么联系&#10;价格"></textarea>
+
+        <label>单帖评论上限</label>
+        <input name="max_comments" type="number" value="50" min="1">
+
+        <button type="submit" class="primary">开始获取（消耗一次用量）</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>历史任务</h2>
+      {% if tasks %}
       <table>
-        <thead>
-          <tr>
-            <th>ID</th><th>关键词</th><th>平台</th><th>状态</th><th>扫描</th><th>命中</th><th>操作</th>
-          </tr>
-        </thead>
+        <thead><tr><th>ID</th><th>关键词</th><th>平台</th><th>状态</th><th>命中</th><th>创建时间</th><th></th></tr></thead>
         <tbody>
-          {% for t in tasks %}
+        {% for t in tasks %}
           <tr>
             <td>{{ t.id }}</td>
             <td>{{ t.keyword }}</td>
+            <td>{{ t.platforms | join(', ') }}</td>
+            <td>{{ t.status }}</td>
+            <td>{{ t.leads | length }}</td>
+            <td>{{ t.created_at }}</td>
             <td>
-              {% for p in t.platforms %}
-              <span class="tag tag-{{ p }}">{{ p }}</span>
-              {% endfor %}
-            </td>
-            <td><span class="tag tag-{{ t.status }}">{{ t.status }}</span></td>
-            <td>{{ t.progress.scanned_videos }}</td>
-            <td>{{ t.progress.hit_comments }}</td>
-            <td>
-              {% if t.status == 'done' %}
-              <a href="/tasks/{{ t.id }}/result">查看结果</a>
-              {% elif t.status == 'running' or t.status == 'pending' %}
-              <a href="/tasks/{{ t.id }}/progress">进度</a>
-              {% else %}
-              <a href="/tasks/{{ t.id }}/progress">详情</a>
-              {% endif %}
+              {% if t.status == 'done' %}<a href="/tasks/{{ t.id }}/result">结果</a>
+              {% elif t.status == 'running' or t.status == 'pending' %}<a href="/tasks/{{ t.id }}/progress">进度</a>{% endif %}
             </td>
           </tr>
-          {% endfor %}
+        {% endfor %}
         </tbody>
       </table>
-    </div>
-  </div>
+      {% else %}<p class="muted">暂无任务</p>{% endif %}
+    </section>
+  </main>
+
+  <script>
+    setInterval(async () => {
+      for (const p of ['douyin', 'kuaishou', 'xiaohongshu']) {
+        const el = document.getElementById('login-' + p);
+        if (!el) continue;
+        try {
+          const r = await fetch(`/api/login/${p}/status`);
+          const d = await r.json();
+          if (d.status === 'waiting') { el.textContent = '⏳ ' + d.message; el.className = 'login-state waiting'; }
+          else if (d.status === 'done') { el.textContent = '✅ ' + d.message; el.className = 'login-state done'; setTimeout(() => location.reload(), 1500); }
+          else if (d.status === 'timeout') { el.textContent = '⚠️ ' + d.message; el.className = 'login-state warn'; }
+          else if (d.status === 'failed') { el.textContent = '❌ ' + d.message; el.className = 'login-state error'; }
+        } catch (e) {}
+      }
+    }, 3000);
+  </script>
 </body>
 </html>

@@ -139,6 +139,97 @@ def load_cookie(platform):
     return None
 
 
+# ============ 平台登录状态 ============
+PLATFORMS = {
+    'bilibili': 'B站',
+    'douyin': '抖音',
+    'kuaishou': '快手',
+    'xiaohongshu': '小红书',
+}
+
+
+def get_platform_status():
+    """返回各平台登录/cookie 状态，供前端展示 token 是否失效。"""
+    status = {}
+    for key, name in PLATFORMS.items():
+        f = _cookies_dir / f'{key}.json'
+        if key == 'bilibili':
+            status[key] = {'name': name, 'logged_in': True, 'note': '匿名API（WBI签名），无需扫码'}
+        elif f.exists():
+            status[key] = {'name': name, 'logged_in': True, 'note': '已保存cookie，抓取时校验是否失效'}
+        else:
+            status[key] = {'name': name, 'logged_in': False, 'note': '未登录，首次使用需扫码'}
+    return status
+
+
+# ============ 平台扫码登录（headful，用户手动扫码）============
+LOGIN_URLS = {
+    'douyin': 'https://www.douyin.com/',
+    'kuaishou': 'https://www.kuaishou.com/',
+    'xiaohongshu': 'https://www.xiaohongshu.com/',
+}
+# 登录成功标志 cookie：storage_state 中出现即视为已登录
+LOGIN_COOKIE_MARK = {
+    'douyin': 'sessionid',
+    'kuaishou': 'userId',
+    'xiaohongshu': 'web_session',
+}
+
+login_jobs = {}
+
+
+def get_login_status(platform):
+    return login_jobs.get(platform, {'status': 'idle', 'message': ''})
+
+
+async def login_platform(platform):
+    """弹出有头浏览器让用户扫码，检测到登录成功 cookie 后保存 storage_state。"""
+    login_jobs[platform] = {'status': 'waiting', 'message': '请在弹出的浏览器中扫码登录…'}
+    if not PLAYWRIGHT_AVAILABLE:
+        login_jobs[platform] = {'status': 'failed', 'message': 'playwright 未安装，无法扫码'}
+        return
+    pw = None
+    browser = None
+    try:
+        pw = await async_playwright().start()
+        browser = await pw.chromium.launch(headless=False)
+        ctx = await browser.new_context(
+            user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            locale='zh-CN',
+            viewport={'width': 1280, 'height': 800},
+        )
+        page = await ctx.new_page()
+        await page.goto(LOGIN_URLS[platform], wait_until='networkidle', timeout=60000)
+        mark = LOGIN_COOKIE_MARK[platform]
+        deadline = time.time() + 180
+        logged = False
+        while time.time() < deadline:
+            await asyncio.sleep(3)
+            state = await ctx.storage_state()
+            cookies = {c['name'] for c in state.get('cookies', [])}
+            if mark in cookies:
+                logged = True
+                break
+        if logged:
+            await ctx.storage_state(path=str(_cookies_dir / f'{platform}.json'))
+            login_jobs[platform] = {'status': 'done', 'message': '登录成功，cookie 已保存'}
+        else:
+            login_jobs[platform] = {'status': 'timeout', 'message': '3 分钟内未检测到登录，请重试'}
+    except Exception as e:
+        login_jobs[platform] = {'status': 'failed', 'message': f'扫码失败：{e}'}
+    finally:
+        if browser:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        if pw:
+            try:
+                await pw.stop()
+            except Exception:
+                pass
+
+
 async def new_context(platform):
     browser = await get_browser()
     opts = {
