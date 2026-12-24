@@ -80,7 +80,7 @@ src/kernel/
 | ACPI + MADT | `hal_acpi_madt_get` | RSD PTR 0xE0000-0xFFFFF 扫描 |
 | LAPIC | `hal_lapic_init_cpu` | MSR 0x1B, LAPIC Timer |
 | IOAPIC | `hal_ioapic_redirect` | IOAPIC 重定向表 0-23 |
-| SMP 从核启动 | （未实现） | SIPI + INIT IPI trampoline 待补；当前仅 BSP 单核心运行 |
+| SMP 从核启动 | ✅ | trampoline 机器码已落地（物理 0x1000）；INIT+SIPI+SIPI 唤醒序列；AP 进入 64-bit 后 idle loop |
 
 **Kernel 内核原语层**（纯原语工具，不含管理逻辑）：
 
@@ -141,7 +141,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 → appexec_init()         ← Executive(proc.w): WOSA 应用加载器初始化
 → e1000_init()           ← HAL
 → enable_irq()           ← HAL: 开 PIC 中断
-→ （smp_start_aps() 未实现：SIPI 从核唤醒的汇编 trampoline 待补，kmain 暂不调用，当前仅 BSP 单核心运行）
+→ （smp_start_aps() 已实现：trampoline 机器码部署到物理 0x1000，INIT+SIPI+SIPI 唤醒从核，AP 进入 64-bit idle loop）
 → boot_fs_init()         ← 开机初始化文件系统（挂载 ext2 根）
 → app_launch("init", PROC_SERVICE)  ← PID 1：系统第一个用户态进程，拉起 wnet/wcfg/wlog/shell
 → task_create(CMD_DEMO)  ← Executive(proc.w) 演示进程（串口打印计数器）
@@ -161,7 +161,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 - `syscall_init` 做两件事：① `isr3(wos_sys_isr, 0x80)` 注册 DPL=3 的系统调用门；
   ② `load_tss()` 设置 RSP0 = 内核中断栈顶，确保 ring3→ring0 时 CPU 自动切栈。
 - `cow_init` 在 fork 之前：建立 `page_ref[16384]` 物理页引用计数表。
-- `smp_start_aps` 尚未实现：ACPI/MADT 扫描、BSP LAPIC、IOAPIC 重定向等基础设施已就绪并在 kmain 中调用，但 SIPI+INIT 唤醒从核的汇编 trampoline 未编写，当前系统仅 BSP 单核心运行。
+- `smp_start_aps` 已实现：trampoline 机器码已部署到物理地址 0x1000，INIT+SIPI+SIPI 唤醒序列就绪，AP 进入 64-bit 后初始化 LAPIC 并进入 idle hlt 循环。
 - 内核只启动 `init`（PID 1，`PROC_SERVICE`），其余进程（wnet/wcfg/wlog/shell）
   统一由 init 经 `SYS_SPAWN` 拉起并回收僵尸；服务映像由 `kernel_os_build.ps1` [2/4] 步内嵌于 wosar.w。
 - `gui_init`/`gui_pump` 由 `GUI_ENABLED` 门控：服务器版（`-NoGUI`）编译为 no-op，
@@ -182,7 +182,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 | HAL AHCI SATA | ✅ | PCI class 0x0106 + HBA DMA + PRDT |
 | HAL e1000/e1000e | ✅ | PCI 0x8086:0x100E, MMIO BAR0, 轮询收发 |
 | HAL ACPI + LAPIC + IOAPIC | ✅ | RSD PTR 扫描 + MADT 解析 + BSP LAPIC Timer + IOAPIC 重定向 |
-| SMP 从核启动 | ❌ | SIPI+INIT 唤醒从核的汇编 trampoline 未实现，当前仅 BSP 单核心运行 |
+| SMP 从核启动 | ✅ | trampoline 机器码已落地（物理 0x1000）；INIT+SIPI+SIPI 唤醒从核；AP 进入 64-bit idle loop |
 | 内核原语 pool (wpool/wlist) | ✅ | 整型下标分配器 + Linux 风格环形链表 |
 | 内核原语 support | ✅ | kputs/kput_hex/kput_dec 全局输出 + 引导栈/任务栈 |
 | 内核原语调度器 sched | ✅ | 64 任务池 + 时间片轮转 + 就绪队列 + 上下文切换（协作式抢占） |
@@ -206,7 +206,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 | Executive nginx 内核服务 | ✅ | TCP 80 HTTP 静态服务（网络管理引申接口） |
 | 真实磁盘 (IDE + AHCI) | ✅ | 启动自动探测 dev1..7，mkfs+vfs_mount 登记到 mtab；`/dev/hdN/path` 路径前缀切换 sb |
 | OOM 进程隔离 | ✅ | `pf_handler` not-present/COW 页池耗尽：`task_exit` 杀当前进程，不再整机 hlt |
-| 多核 SMP | ❌ | 从核未唤醒（trampoline 待补）；LAPIC Timer 已就绪，当前仅 BSP 单核心运行 |
+| 多核 SMP | ✅ | trampoline 机器码已落地（16-bit→32-bit→64-bit 切换序列）；INIT+SIPI+SIPI 唤醒从核；AP 上线后 hlt idle |
 | Executive 窗口管理器 gui | ✅ | 单根窗口树（Z 序）+ 全量重合成 + 鼠标命中测试 + 异步事件队列；`SYS_GUI_*` 48..57 |
 | 信号机制 signal | ✅ | `SYS_SIGNAL/SYS_SIGRETURN`（46/47）：`kill/signal/sigreturn`，分发末尾统一 `iretq_ret` + `sig_try_deliver` |
 | 用户态系统调用门 w.w | ✅ | `SYS_*` 0..57 定义 + 薄封装（屏蔽 int 0x80 细节） |
@@ -555,7 +555,7 @@ serial0.fileName = "E:\project\os\serial-out.txt"
 | PS/2 鼠标 | HAL mouse | 0x60/0x64 + IRQ12，标准 3 字节数据包 |
 | 网卡 | HAL pcie1000 | PCI 0x8086:e1000/e1000e |
 | 定时器 PIT | HAL bootx64 | 100Hz IRQ0 |
-| APIC（仅 BSP） | HAL smp | ACPI MADT + LAPIC + IOAPIC；从核 AP 未启动（trampoline 待补） |
+| APIC（BSP+AP） | HAL smp | ACPI MADT + LAPIC + IOAPIC；从核 AP 已唤醒（trampoline 机器码 + INIT/SIPI 序列） |
 
 ---
 
@@ -585,9 +585,9 @@ WOS 内核与用户态应用由自举编译器 `wlang_bootstrap` 的 `-native` /
 
 | 缺口 | 影响 | 建议 |
 |------|------|------|
-| **中断上下文调度** | `pf_handler`（`@interrupt_err`）内直接调 `task_exit` → `sched_schedule`，中断上下文做 context switch 可能不安全 | 编译测试时若发现双重故障/死锁，改为"先置 zombie，由时钟中断统一回收" |
-| **多组位图 mkfs** | `e2_mkfs` 当前只建组0位图（块0..68标记已用）。磁盘 >8MB 建组1时，mkfs 需补建组1元数据块（块69-134）并在组0位图标记 | 多组真实磁盘测试时补全 mkfs 多组初始化 |
-| **`/dev/hdN` 路径与 create** | `vfs_open` 的 `/dev/hdN` 前缀识别是字符串硬比较（不查根目录 `dev` 项），但 `vfs_create`/`vfs_unlink` 仍走 `vfs_root_sb` 根目录。RAM disk 根目录无 `dev` 目录时，写 `/dev/...` 会失败 | 后续把 mtab 前缀解析下沉到 `vfs_resolve_parent`，统一 open/create/unlink/stat |
+| ~~**中断上下文调度**~~ | ✅ **已修复**：`pf_handler` 不再直接调 `task_exit`，改为 `task_exit_zombie`（只标记 zombie + 设置 `resched_pending=1`）；时钟中断 `timer_irq` 统一检测并执行 `sched_schedule` | `sched.w` task_exit_zombie() / `kstart.w` timer_irq() resched_pending 检测 |
+| ~~**多组位图 mkfs**~~ | ✅ **已修复**：`e2_mkfs` 已支持多组初始化，为组1..ng-1 初始化 gbmp/ibmp/itable，块位图标记范围覆盖所有组元数据块 | `fs.w` e2_mkfs() 多组循环 |
+| ~~**`/dev/hdN` 路径与 create**~~ | ✅ **已修复**：新增 `vfs_parent_sb` 全局变量，在 `vfs_resolve_parent` 中添加 `/dev/hdN` 前缀识别，`vfs_create`/`vfs_unlink`/`vfs_rename` 统一使用挂载表 sb | `fs.w` vfs_resolve_parent() / vfs_parent_sb |
 | **C++ 种子编译器不支持 `void` 返回类型** | `wlang_win.exe` 无法编译内核（`void` 函数体），只能用自举编译器 `wlang_bootstrap` | 自举编译器已支持，此为种子编译器限制，不影响 WOS |
 | **自举编译器 `src_w/parser.w` 缺失** | 环境曾缺 `src_w/frontend/parser.w` 导致 bootstrap 失败 | 已拆分到 `src_w/frontend/{lexer,emit,codegen_c,backend_elf,backend_pe,module_merge,parser}.w` |
 

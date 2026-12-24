@@ -223,6 +223,12 @@ w64 e2_mkfs(w64 dev) {
         return ERR_INVAL;
     }
     w64 blkfree = total - E2_DATA_START - E2_ITABLE_BLOCKS;
+    // 计算总块组数，所有组的元数据块（gbmp+ibmp+itable）都需在块位图中标记已用
+    w64 ng = total / E2_BPG;
+    if (total % E2_BPG != 0) {
+        ng = ng + 1;
+    }
+    w64 meta_end = 68 + (ng - 1) * E2_GMETA;
     w64 s0 = bc_get(dev, SBLOCK);
     cc_tick();
     w64 i = 0;
@@ -267,7 +273,7 @@ w64 e2_mkfs(w64 dev) {
         i = i + 1;
     }
     i = 0;
-    while (i < E2_DATA_START + E2_ITABLE_BLOCKS) {
+    while (i <= meta_end) {
         bcb_set_byte(bm, i / 8, bcb_byte(bm, i / 8) | (1 << (i % 8)));
         i = i + 1;
     }
@@ -297,6 +303,46 @@ w64 e2_mkfs(w64 dev) {
         bc_mark_dirty(tb);
         bc_flush(tb);
         j = j + 1;
+    }
+
+    // 多组初始化：为组1..ng-1 建 gbmp/ibmp/itable 元数据块（清零）
+    w64 g = 1;
+    while (g < ng) {
+        w64 gb = E2_GBMP_BLOCK + g * E2_GMETA;
+        w64 ib = E2_IBMP_BLOCK + g * E2_GMETA;
+        w64 it = E2_ITABLE_BLOCK + g * E2_GMETA;
+        w64 bm2 = bc_get(dev, gb);
+        cc_tick();
+        i = 0;
+        while (i < 1024) {
+            bcb_set_byte(bm2, i, 0);
+            i = i + 1;
+        }
+        bc_mark_dirty(bm2);
+        bc_flush(bm2);
+        w64 im2 = bc_get(dev, ib);
+        cc_tick();
+        i = 0;
+        while (i < 1024) {
+            bcb_set_byte(im2, i, 0);
+            i = i + 1;
+        }
+        bc_mark_dirty(im2);
+        bc_flush(im2);
+        j = 0;
+        while (j < E2_ITABLE_BLOCKS) {
+            w64 tb2 = bc_get(dev, it + j);
+            cc_tick();
+            i = 0;
+            while (i < 1024) {
+                bcb_set_byte(tb2, i, 0);
+                i = i + 1;
+            }
+            bc_mark_dirty(tb2);
+            bc_flush(tb2);
+            j = j + 1;
+        }
+        g = g + 1;
     }
 
     w64 rba = E2_ROOT_INO / E2_INODES_PER_BLK;
@@ -1069,6 +1115,7 @@ w64 e2_link(w64 sb, w64 dirino, wstring name, w64 target_ino) {
 // 7. vfs：虚拟文件系统入口（挂载根 / 打开 / 读 / 写 / 关）
 // ============================================================
 w64 vfs_root_sb = 0xFFFFFFFFFFFFFFFF;
+w64 vfs_parent_sb = 0xFFFFFFFFFFFFFFFF;
 
 w64 vfs_mount_root(w64 dev) {
     w64 sb = wp_alloc();
@@ -1322,7 +1369,41 @@ w64 vfs_resolve_parent(wstring path) {
     }
     w64 sb = vfs_root_sb;
     w64 cur = sb_root_inode[sb];
-    w64 i = 0;
+    w64 pos = 0;
+    while (path[pos] == '/') {
+        pos = pos + 1;
+    }
+    // 识别 /dev/hdN 前缀：与 vfs_open 一致，查 mtab 切换 sb
+    if (path[pos] == 'd' && path[pos+1] == 'e' && path[pos+2] == 'v' &&
+        (path[pos+3] == '/' || path[pos+3] == 0)) {
+        w64 save = pos;
+        pos = pos + 3;
+        while (path[pos] == '/') {
+            pos = pos + 1;
+        }
+        if (path[pos] == 'h' && path[pos+1] == 'd') {
+            w64 k = pos + 2;
+            w64 devn = 0;
+            while (path[k] >= '0' && path[k] <= '9') {
+                devn = devn * 10 + (path[k] - '0');
+                k = k + 1;
+            }
+            w64 alt = vfs_mtab_lookup(devn);
+            if (alt != 0xFFFFFFFFFFFFFFFF) {
+                sb = alt;
+                cur = sb_root_inode[sb];
+                pos = k;
+                while (path[pos] == '/') {
+                    pos = pos + 1;
+                }
+            } else {
+                pos = save;
+            }
+        } else {
+            pos = save;
+        }
+    }
+    w64 i = pos;
     w64 last = 0xFFFFFFFFFFFFFFFF;
     while (path[i] != 0) {
         if (path[i] == '/') {
@@ -1335,10 +1416,6 @@ w64 vfs_resolve_parent(wstring path) {
     }
     vfs_name_off = last + 1;
     vfs_name_len = i - (last + 1);
-    w64 pos = 0;
-    while (path[pos] == '/') {
-        pos = pos + 1;
-    }
     while (pos < last) {
         w64 st = pos;
         while (pos < last && path[pos] != '/') {
@@ -1357,6 +1434,7 @@ w64 vfs_resolve_parent(wstring path) {
             return ERR_IO;
         }
     }
+    vfs_parent_sb = sb;
     vfs_parent_ino = cur;
     return ERR_NONE;
 }
@@ -1382,7 +1460,7 @@ w64 vfs_create(wstring path, w64 type) {
     if (vfs_name_len == 0) {
         return ERR_INVAL;
     }
-    w64 n = e2_add_entry(vfs_root_sb, in_ino[vfs_parent_ino], vfs_name_buf, type);
+    w64 n = e2_add_entry(vfs_parent_sb, in_ino[vfs_parent_ino], vfs_name_buf, type);
     if (n == 0) {
         return ERR_IO;
     }
@@ -1398,7 +1476,7 @@ w64 vfs_unlink(wstring path) {
     if (vfs_name_len == 0) {
         return ERR_INVAL;
     }
-    return e2_unlink(vfs_root_sb, in_ino[vfs_parent_ino], vfs_name_buf);
+    return e2_unlink(vfs_parent_sb, in_ino[vfs_parent_ino], vfs_name_buf);
 }
 
 w64 vfs_readdir(w64 dirf, w64 kth, wstring namebuf, w64 cap) {
@@ -1513,7 +1591,7 @@ w64 vfs_rename(wstring oldpath, wstring newpath) {
     if (vfs_name_len == 0) {
         return ERR_INVAL;
     }
-    r = e2_link(vfs_root_sb, in_ino[vfs_parent_ino], vfs_name_buf, target_ino);
+    r = e2_link(vfs_parent_sb, in_ino[vfs_parent_ino], vfs_name_buf, target_ino);
     if (r != ERR_NONE) {
         return r;
     }

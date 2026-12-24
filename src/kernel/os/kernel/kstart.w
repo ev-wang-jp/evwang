@@ -521,6 +521,12 @@ void syscall_init() {
     timer_tick();
     sched_tick();
     tcp_retx_timer();
+    // 中断上下文统一回收：如果有任务在 #PF 里被标记为 zombie（resched_pending=1），
+    // 此时安全地做 context switch，切换到下一个就绪任务。
+    if (resched_pending != 0) {
+        resched_pending = 0;
+        sched_schedule();
+    }
     pic_eoi();
 }
 
@@ -560,7 +566,7 @@ void setup_clock() {
     appexec_init();
     e1000_init();
     enable_irq();
-    // smp_start_aps 尚未实现（SIPI 启动从核未定义），暂不调用。
+    smp_start_aps();
 
     kputs("[km] all subsystems online\n");
 

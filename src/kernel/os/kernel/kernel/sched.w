@@ -38,6 +38,7 @@ w64 task_cr3[64];
 
 w64 rq_ready = 0;
 w64 current_tid = IDLE_TID;
+w64 resched_pending = 0;
 
 w8 ctx_pool[5120];
 
@@ -153,6 +154,12 @@ void task_exit(w64 code) {
     sched_schedule();
     asm("cli");
     asm("hlt");
+}
+
+void task_exit_zombie(w64 code) {
+    task_exit_code[current_tid] = code;
+    task_state[current_tid] = TS_ZOMBIE;
+    resched_pending = 1;
 }
 
 void sched_sleep(w64 who) {

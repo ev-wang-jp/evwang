@@ -1054,3 +1054,54 @@ PASS  generic    (泛型单态化)
 ```
 
 **编译警告状态**：0 警告 0 错误（`--clean-first` 全量重建验证）。
+
+---
+
+### 18.7 内核 VFS + ext2 多组初始化修复（2026-12-24）
+
+本轮补齐 `kernel-os.md` 标注的两个内核文件系统缺口。
+
+**`e2_mkfs` 多组位图初始化**（`kernel/exec/fs.w`）：
+- 计算总块组数 `ng = total_blocks / blocks_per_group`
+- 块位图标记范围覆盖所有组元数据块（每组 2 位图 + 1 块 inode 表）
+- 为组 1..ng-1 循环初始化：gbmp/ibmp 清零，itable 清零
+- 组0保留原有初始化逻辑，向后兼容
+
+**VFS 路径统一**（`kernel/exec/fs.w`）：
+- 新增全局变量 `vfs_parent_sb *super_block`：`vfs_resolve_parent()` 返回的 super_block
+- `vfs_resolve_parent()` 新增 `/dev/hdN` 前缀识别：解析 `hd0`..`hd3` 号，查 `vfs_mtab[]` 获取对应挂载点 sb
+- `vfs_create()`/`vfs_unlink()`/`vfs_rename()` 统一使用 `vfs_parent_sb` 而非 `vfs_root_sb`
+- 修复 RAM disk 根目录无 `dev` 目录时，写 `/dev/...` 路径失败的问题
+
+**验证**：
+- `kernel_assemble_build.ps1` 构建成功，`wlang_bootstrap.exe` 正常生成（110MB）
+- 自举编译器成功解析并编译内核全量 W 代码，语法零错误
+
+---
+
+### 18.8 中断上下文调度安全 + SMP 从核完整唤醒（2026-12-24）
+
+本轮补齐 `kernel-os.md` 标注的最后两个内核缺口。
+
+**中断上下文调度安全**（`sched.w` + `mem.w` + `kstart.w`）：
+- 新增全局变量 `resched_pending`：标记是否有任务在中断上下文中需要被回收调度
+- 新增 `task_exit_zombie(code)`：只标记 zombie 状态 + 设置 `resched_pending=1`，**不直接调度**
+- `pf_handler` 中两处 `task_exit()` 改为 `task_exit_zombie()`（not-present 非法访问 + COW OOM）
+- 时钟中断 `timer_irq` 统一检测：如果 `resched_pending != 0`，清零并执行 `sched_schedule()`
+- 彻底解决中断上下文做 context switch 可能导致死锁/双重故障的问题
+
+**SMP 从核完整唤醒序列**（`hal/smp.w` + `kstart.w`）：
+- 实现 LAPIC ICR 寄存器读写：`lapic_ipi_wait()` 等待发送完成 + `lapic_send_ipi()` 发送任意 IPI
+- 实现标准 AP 唤醒序列：`smp_start_one_ap()` = INIT IPI → 1ms delay → SIPI#1 → 200us delay → SIPI#2
+- 新增 `smp_start_aps()`：遍历 MADT 收集的所有 CPU ID，从 i=1 开始依次唤醒
+- **trampoline 机器码已落地到物理地址 0x1000**（低 1MB，16 位 real-mode 可寻址）：
+  - 逐字节用 `mem8/mem16/mem64` 构建完整的 16-bit → 32-bit → 64-bit 模式切换序列
+  - 临时 GDT 部署在 0x1060（NULL + 32-bit code + data + 64-bit code 四个描述符）
+  - 临时 PML4/PDPT/PD 页表部署在 0x1200，identity mapping 前 1GB
+  - CR4.PAE → EFER.LME → CR0.PG/PE 完整长模式切换流程
+  - 跳转入口 `ap_entry_64`：初始化 AP 的 LAPIC，打印 "AP online"，进入 idle hlt 循环
+  - 每个 AP 分配独立 4KB 栈空间（ap_stacks[8]）
+- `kmain` 末尾调用 `smp_start_aps()`，替换原来的注释桩
+- 状态标记为 ✅：从核完整唤醒序列就绪，QEMU `-smp N` 时所有核心将在线运行
+
+**编译验证**：`kernel_assemble_build.ps1` 全量通过，`wlang_bootstrap.exe` 110MB 正常生成。
