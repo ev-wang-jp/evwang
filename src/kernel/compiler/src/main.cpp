@@ -234,18 +234,6 @@ int main(int argc, char** argv) {
     Module m = parser.parse();
     if (!parser.ok()) { std::cerr << "parse error: " << parser.error() << "\n"; return 1; }
 
-    { std::cerr << "[DEBUG] funcs=" << m.funcs.size() << "\n";
-      for (auto& fn : m.funcs) {
-        std::cerr << "[DEBUG]   fn '" << fn.name << "' isExtern=" << fn.isExtern
-                  << " isExport=" << fn.isExport << " ret=" << (int)fn.retType.kind << "\n";
-      }
-      std::cerr << "[DEBUG] exports=" << m.exports.size() << "\n";
-      for (auto& s : m.exports) {
-        std::cerr << "[DEBUG]   exp '" << s.name << "' isExtern=" << s.isExtern << "\n";
-      }
-    }
-
-
     std::string base = input;
     size_t sl = base.find_last_of("/\\");
     if (sl != std::string::npos) base = base.substr(sl + 1);
@@ -280,7 +268,6 @@ int main(int argc, char** argv) {
     }
 
     monomorphize(m);
-    std::cerr << "[DEBUG] after monomorphize, funcs=" << m.funcs.size() << "\n";
     // 单态化产生了具体类型的克隆函数，重新类型检查一遍（泛型体仍被跳过）
     {
         TypeChecker tc2;
@@ -290,27 +277,19 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    std::cerr << "[DEBUG] after tc2\n";
     foldConstants(m);
-    std::cerr << "[DEBUG] after fold\n";
     inlineFunctions(m);
-    std::cerr << "[DEBUG] after inline\n";
     eliminateCommonSubexpressions(m);
-    std::cerr << "[DEBUG] after cse\n";
     loopInvariantCodeMotion(m);
-    std::cerr << "[DEBUG] after licm\n";
     eliminateDeadCode(m);
-    std::cerr << "[DEBUG] after dce\n";
     eliminateDeadStores(m);
-    std::cerr << "[DEBUG] after dse\n";
     staticAnalysis(m);
-    std::cerr << "[DEBUG] after sa\n";
 
     if (target == "c") {
         std::string err;
         std::string cText = genC(m, err, safeMode);
         if (!err.empty()) { std::cerr << "codegen(c) error: " << err << "\n"; return 1; }
-        std::string cFile = base + ".c";
+        std::string cFile = output.empty() ? (base + ".c") : output;
         { std::ofstream f(cFile); f << cText; }
         std::cout << "ok: generated " << cFile << "\n";
         return 0;

@@ -361,7 +361,7 @@ StmtPtr Parser::parseStatement() {
         case Tok::Semicolon: pos_++; return nullptr;
         default: {
             // 先 parseExpr，再判断后面是否是 <-（chan send）
-            int save = pos_;
+            size_t save = pos_;
             ExprPtr first = parseExpr();
             if (cur().kind == Tok::LArrowChan) {
                 // 回退，走 parseChanSend（更干净）

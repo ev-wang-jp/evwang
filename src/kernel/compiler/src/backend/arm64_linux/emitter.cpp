@@ -478,10 +478,10 @@ bool writeELF64(const std::string& outPath, const A64Emitter& emitter, std::stri
     write64(f, phdrSize);
     write64(f, shdrOff);
     write32(f, 0);
-    write16(f, hdrSize);
-    write16(f, phdrSize);
-    write16(f, numPhdrs);
-    write16(f, shdrSize);
+    write16(f, (uint16_t)hdrSize);
+    write16(f, (uint16_t)phdrSize);
+    write16(f, (uint16_t)numPhdrs);
+    write16(f, (uint16_t)shdrSize);
     write16(f, (uint16_t)shNames.size());
     write16(f, (uint16_t)shNames.size() - 1);
 

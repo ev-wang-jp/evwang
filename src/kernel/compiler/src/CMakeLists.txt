@@ -50,4 +50,5 @@ set_target_properties(wlang PROPERTIES
 
 if(MSVC)
     target_compile_options(wlang PRIVATE /utf-8)
+    target_compile_definitions(wlang PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()

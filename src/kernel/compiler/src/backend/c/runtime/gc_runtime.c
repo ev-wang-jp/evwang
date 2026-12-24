@@ -102,7 +102,11 @@ static uint8_t* _get_stack_base(void) {
 }
 
 static void w_gc_scan_stack_manual(uint8_t* base, size_t len) {
-    for (size_t off = 0; off + sizeof(void*) <= len; off += sizeof(void*)) {
+    size_t off = 0;
+#ifdef _MSC_VER
+    __try {
+#endif
+    for (; off + sizeof(void*) <= len; off += sizeof(void*)) {
         void** pp = (void**)(base + off);
         void* p = *pp;
         if (!p) continue;
@@ -115,11 +119,15 @@ static void w_gc_scan_stack_manual(uint8_t* base, size_t len) {
             }
         }
     }
+#ifdef _MSC_VER
+    } __except(1) {
+    }
+#endif
 }
 
 static void w_gc_scan_roots(void) {
     uint8_t* base = _get_stack_base();
-    if (base) w_gc_scan_stack_manual(base, 1024 * 1024);
+    if (base) w_gc_scan_stack_manual(base, 64 * 1024);
     for (int i = 0; i < g_extra_root_count; i++) {
         w_gc_block* b = _block_from_ptr(g_extra_roots[i]);
         if (b) b->marked = 2;

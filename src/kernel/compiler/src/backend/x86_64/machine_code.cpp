@@ -828,8 +828,7 @@ static std::string dllForWinFunc(const std::string& name) {
         {"Sleep","kernel32.dll"},
         {"ExitThread","kernel32.dll"},
     };
-    for (auto& p : map) if (name == p.first) { std::cerr << "[DEBUG] dllForWinFunc(" << name << ") -> " << p.second << "\n"; return p.second; }
-    std::cerr << "[DEBUG] dllForWinFunc(" << name << ") NOT FOUND\n";
+    for (auto& p : map) if (name == p.first) return p.second;
     return "";
 }
 
@@ -929,9 +928,9 @@ struct IdataBuilder {
         if (!groups.empty()) {
             iatRva = groups.front().iatRva;
             auto& last = groups.back();
-            iatSize = (last.funcs.size() + 1) * 8;
+            iatSize = (uint32_t)((last.funcs.size() + 1) * 8);
             for (size_t i = 0; i + 1 < groups.size(); i++) {
-                iatSize += groups[i].funcs.size() * 8 + 8;
+                iatSize += (uint32_t)(groups[i].funcs.size() * 8 + 8);
             }
         }
     }
@@ -967,15 +966,11 @@ bool writePE(const std::string& outPath,
 
     IdataBuilder idata;
 
-    std::cerr << "[DEBUG] externs: ";
-    for (auto& kv : emitter.externs()) std::cerr << kv.first << " ";
-    std::cerr << "\n";
     for (auto& kv : emitter.externs()) {
         if (tmpCopy.externDll(kv.first).empty()) {
             std::string dll = dllForWinFunc(kv.first);
             if (dll.empty()) dll = dllForCrtFunc(kv.first);
             if (dll.empty()) dll = "msvcrt.dll";
-            std::cerr << "[DEBUG] adding import " << kv.first << " -> " << dll << "\n";
             tmpCopy.setExtern(kv.first, dll);
             tmpCopy.addImport(kv.first, dll);
         }
@@ -1044,14 +1039,14 @@ bool writePE(const std::string& outPath,
         uint32_t mainVa = tmpCopy.getLabelVA("__entry");
         if (mainVa == 0) mainVa = tmpCopy.getLabelVA("wmain");
         if (mainVa == 0) mainVa = tmpCopy.getLabelVA("main");
-        if (mainVa != 0 && mainVa >= imageBase) entryRva = mainVa - imageBase;
+        if (mainVa != 0 && (uint64_t)mainVa >= imageBase) entryRva = (uint32_t)(mainVa - (uint32_t)imageBase);
         else if (mainVa != 0) entryRva = mainVa;
     }
 
     f.write("MZ", 2);
     for (int i = 2; i < 0x3c; i++) f.put(0);
     putLE(f, peOffset);
-    for (int i = 0x40; i < peOffset; i++) f.put(0);
+    for (uint32_t i = 0x40; i < peOffset; i++) f.put(0);
 
     f.write("PE\0\0", 4);
 

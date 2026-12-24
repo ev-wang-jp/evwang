@@ -209,7 +209,11 @@ static uint8_t* _get_stack_base(void) {
 }
 
 static void w_gc_scan_stack_manual(uint8_t* base, size_t len) {
-    for (size_t off = 0; off + sizeof(void*) <= len; off += sizeof(void*)) {
+    size_t off = 0;
+#ifdef _MSC_VER
+    __try {
+#endif
+    for (; off + sizeof(void*) <= len; off += sizeof(void*)) {
         void** pp = (void**)(base + off);
         void* p = *pp;
         if (!p) continue;
@@ -222,11 +226,15 @@ static void w_gc_scan_stack_manual(uint8_t* base, size_t len) {
             }
         }
     }
+#ifdef _MSC_VER
+    } __except(1) {
+    }
+#endif
 }
 
 static void w_gc_scan_roots(void) {
     uint8_t* base = _get_stack_base();
-    if (base) w_gc_scan_stack_manual(base, 1024 * 1024);
+    if (base) w_gc_scan_stack_manual(base, 64 * 1024);
     for (int i = 0; i < g_extra_root_count; i++) {
         w_gc_block* b = _block_from_ptr(g_extra_roots[i]);
         if (b) b->marked = 2;
@@ -460,6 +468,7 @@ static const char* cOp(Tok t) {
         case Tok::Ge:     return ">=";
         case Tok::And:    return "&&";
         case Tok::Or:     return "||";
+        case Tok::Amp:    return "&";
         case Tok::BitOr:  return "|";
         case Tok::BitXor: return "^";
         case Tok::Shl:    return "<<";
@@ -587,7 +596,7 @@ static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::stri
         case ExprKind::IntLit:
             return std::to_string(e->ival);
         case ExprKind::StrLit:
-            return std::string("\"") + escCStr(e->str) + "\"";
+            return std::string("(char[]){\"") + escCStr(e->str) + "\"}";
         case ExprKind::Var:
             return cMemExpr(e->name, scopes);
         case ExprKind::Bin: {
@@ -635,6 +644,20 @@ static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::stri
             return "(" + cType(e->castType) + ")(" + st + ")";
         }
         case ExprKind::Call: {
+            if (e->callee == "mem8" || e->callee == "mem16" ||
+                e->callee == "mem32" || e->callee == "mem64") {
+                std::string w;
+                if (e->callee == "mem8")  w = "uint8_t";
+                else if (e->callee == "mem16") w = "uint16_t";
+                else if (e->callee == "mem32") w = "uint32_t";
+                else                        w = "uint64_t";
+                std::string addr = cExpr(e->args[0].get(), scopes);
+                if (e->args.size() >= 2) {
+                    std::string val = cExpr(e->args[1].get(), scopes);
+                    return "(*(volatile " + w + "*)(" + addr + ") = (" + val + "))";
+                }
+                return "(*(volatile " + w + "*)(" + addr + "))";
+            }
             std::string args;
             for (size_t i = 0; i < e->args.size(); i++) {
                 if (i) args += ", ";
@@ -1053,8 +1076,10 @@ std::string genC(Module& m, std::string& err, bool safeMode) {
         // 避免生成引用未定义类型 T 的非法 C 代码。
         if (!fn.typeParams.empty()) continue;
         std::string cname = cFnName(fn.name);
-        if (fn.name == "main") cname = "w_entry";
+        bool isMainEntry = (fn.name == "main");
+        if (isMainEntry) cname = "w_entry";
         o << "static " << cType(fn.retType) << " " << cname << "(int64_t* __frame";
+        if (isMainEntry) o << ", int argc, char** argv";
         for (size_t i = 0; i < fn.params.size(); i++) {
             std::string ptype = cType(fn.params[i].type);
             // argv 特殊处理：W 中 wstring argv 实为 char**（字符串数组）

@@ -43,6 +43,25 @@ if (-not (Test-Path $WLANG)) {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
+# --- locate MSVC (cl.exe / link.exe) ---
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($vsPath) {
+            $devShell = Get-ChildItem -Path "$vsPath\Common7\Tools" -Filter "Launch-VsDevShell.ps1" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($devShell) {
+                Write-Host "Loading MSVC environment..." -ForegroundColor DarkGray
+                & $devShell.FullName -Arch amd64 -HostArch amd64 2>$null | Out-Null
+            }
+        }
+    }
+}
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    Write-Host "error: cl.exe not found. Install Visual Studio with C++ workload." -ForegroundColor Red
+    exit 1
+}
+
 $SrcDir    = "$ProjectRoot\src\kernel\wdb\src"
 $ShimDir   = "$ProjectRoot\src\kernel\wdb\shim"
 $SrcMain   = "$SrcDir\main.w"

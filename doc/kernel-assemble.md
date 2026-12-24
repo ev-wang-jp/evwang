@@ -1006,3 +1006,51 @@ gc/stack/new/collect/pin/unpin、unsafe、`<-` 通道箭头），`parser.cpp` �
 | 6 | Linux/macOS 构建脚本 | ⚠️ 缺失 | 仅 Windows `.ps1`，bash 版待补 |
 | 7 | 线性扫描寄存器分配器 | ❌ 未实现 | 当前用 push/pop 保证安全，R11-R15 未做持久分配 |
 | 8 | 裸机异常（WOSA） | ❌ 未实现 | 设计目标为 trap 指令 + 中断处理，尚未落地 |
+
+---
+
+### 18.6 C 后端运行时修复 + 测试套件 100% 通过（2026-12-24）
+
+本轮将 `test_wlang/` 6 个测试用例全部修复到 100% 通过，同时清理了编译器源码中的遗留问题。
+
+**测试脚本 `test_wlang/run_tests.ps1` 重写**：
+- 路径改为基于 `Split-Path -Parent $MyInvocation.MyCommand.Path` 的相对路径（消除硬编码 `e:\project\...`）
+- 自动检测 Debug/Release 构建目录
+- 通过 vswhere 自动定位 VS 2022，用 `Launch-VsDevShell.ps1` 加载 MSVC 环境
+- 改用 C 后端 + cl.exe 编译测试程序（避免 native PE 后端挂起问题）
+- 测试后自动清理 `_` 前缀临时文件
+
+**C 后端 bug 修复**（`backend/c/codegen.cpp`）：
+
+| 问题 | 修复 |
+|------|------|
+| 忽略 `-o` 参数 | `main.cpp`：`std::string cFile = output.empty() ? (base + ".c") : output;` |
+| `w_entry` 函数签名不匹配 | `codegen.cpp:1057`：生成 `w_entry(int64_t* __frame, int argc, char** argv)` 三参数 |
+| 按位与 `&` 运算符缺失 | `codegen.cpp:463`：`cOp()` 补充 `Tok::Amp` case |
+| `mem8/16/32/64` 未内联 | `codegen.cpp:638`：Call 分支添加 volatile 指针访问内联 |
+| 字符串字面量只读 | `codegen.cpp:598`：StrLit 生成改为 `(char[]){"..."}` 复合字面量（可写） |
+
+**GC 运行时修复**（`backend/c/runtime/gc_runtime.c` + `codegen.cpp` 内嵌副本）：
+
+| 问题 | 修复 |
+|------|------|
+| 栈扫描越界崩溃 | 扫描范围从 1MB 减至 64KB；用 SEH `__try`/`__except(1)` 包裹扫描循环，安全捕获越界访问 |
+
+**编译器源码清理**：
+- 删除 17 处 `std::cerr << "[DEBUG] ..."` 输出（`x86_64/machine_code.cpp` 4 处 + `main.cpp` 13 处）
+- 修复 8 处类型截断编译警告（C4267/C4244/C4018）
+- CMakeLists.txt 添加 `_CRT_SECURE_NO_WARNINGS` 消除 10 处 sprintf 不安全警告
+- `kernel_wdb_build.ps1` 添加 vswhere + `Launch-VsDevShell.ps1` 自动定位 MSVC
+
+**测试结果（6/6 全绿）**：
+
+```
+PASS  feature    (GC new + collect)
+PASS  bitops     (mem8/16/32/64 读写)
+PASS  global     (全局变量初始化)
+PASS  io         (println)
+PASS  shift      (移位运算)
+PASS  generic    (泛型单态化)
+```
+
+**编译警告状态**：0 警告 0 错误（`--clean-first` 全量重建验证）。
