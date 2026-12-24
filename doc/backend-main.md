@@ -151,12 +151,14 @@ jwt_secret         = xxx        # 与子服务共享
 | POST | `/api/v1/auth/refresh` | 刷新 access token（单次轮换） |
 | POST | `/api/v1/auth/logout` | 登出（撤销 refresh） |
 | GET | `/api/v1/auth/me` | 当前用户信息 |
-| POST | `/api/v1/auth/password` | 修改密码 |
 | GET | `/api/v1/users` `/basic` `/managers` | 用户列表 / 精简列表 / 管理层 |
-| POST | `/api/v1/users/register` `/api/v1/users` | 注册 / 管理端建号 |
+| POST | `/api/v1/users` | 管理端建号（注册走登录接口的手机号验证码通道） |
 | GET/PUT/DELETE | `/api/v1/users/{id}` | 详情 / 更新 / 删除 |
 | POST | `/api/v1/users/{id}/approve` `/enable` `/disable` | 审批 / 启停用 |
 | POST | `/api/v1/users/grant-points` | 授积分（主服务点数，与子服务隔离） |
+| PUT | `/api/v1/me/profile` | 更新当前用户资料 |
+| POST | `/api/v1/me/avatar` | 上传当前用户头像 |
+| GET | `/api/v1/users/avatar` | 读取用户头像 |
 | GET/POST/PUT/DELETE | `/api/v1/departments{/{id}}` | 部门 |
 
 ### 文件
@@ -169,7 +171,7 @@ jwt_secret         = xxx        # 与子服务共享
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST/GET | `/api/v1/mails/send` `/api/v1/mails` `/{id}` | 内部邮件 |
+| POST/GET | `/api/v1/mails/send` `/api/v1/mails/draft` `/api/v1/mails` `/{id}` | 内部邮件（发信 / 存草稿 / 列表 / 详情） |
 | PUT/DELETE | `/api/v1/mails/{id}` | 已读 / 删除 |
 | POST | `/api/v1/contact` | 对外联系表单 |
 | GET/PUT/DELETE | `/api/v1/messages{/{id}}` | 留言管理 |
@@ -178,23 +180,27 @@ jwt_secret         = xxx        # 与子服务共享
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET/POST | `/api/v1/chat/channels` `/friends` `/groups` `/direct` | 频道 / 建群 |
+| GET | `/api/v1/chat/channels` `/friends` | 频道列表 / 好友列表 |
+| POST | `/api/v1/chat/groups` `/direct` | 建群 / 发起单聊 |
 | GET | `/api/v1/chat/history` | 历史 |
-| POST | `/api/v1/chat/messages` `/notify` | 发消息 / 通知 |
+| POST | `/api/v1/chat/messages` | 发消息 |
 | GET/POST | `/api/v1/meeting/rooms` `/room` | 会议 |
 | POST | `/api/v1/meeting/{leave,close,rename}` | 离会 / 关 / 更名 |
 
-### 视频 / 网络 / 内容
+### 网络 / 内容
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/v1/video/tree` `play/{id}` | 目录 / 播放 |
-| GET/POST/PUT/DELETE | `/api/v1/video/manage/categories{/{id}}` `videos{/{id}}` | 管理 |
 | GET/POST/PUT/DELETE | `/api/v1/net/sites{/{id}}` | 反代站点 |
 | POST | `/api/v1/net/reload` | 重载反代 |
+| GET/POST/PUT/DELETE | `/api/v1/net/firewall{/status}` | 防火墙端口规则（firewall_ports 表）/ 状态查询 |
 | GET/POST | `/api/v1/site/showcases{/{id}}` `third-services{/{id}}` | 门面 / 第三方 |
+| GET | `/api/v1/site/contact` | 站点联系信息 |
 | PUT/DELETE | `/api/v1/site/manage/showcases{/{id}}` `third-services{/{id}}` | 后台管理 |
 | POST | `/api/v1/site/manage/showcases/image` | 门面图上传 |
+
+> 视频区（`res/videos/`）仅作为文件目录存在于部署根下，主服务未实现 `/api/v1/video/*`
+> 路由与 video_categories / videos 表，相关功能后续按需追加。
 
 ### 项目 / 自营项目
 
@@ -219,6 +225,17 @@ jwt_secret         = xxx        # 与子服务共享
 自营项目对外仅暴露列表与下载：下载路径沿用静态托管约定
 `<static_root>/apps/<id>/<id>-v<version>.tar.gz`，版本为空则不提供下载。点进具体项目只展示
 介绍并可下载对应版本压缩包。
+
+### 获客线索（leadgen）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/v1/leadgen/tasks` | 创建抓取任务（关键词 / 平台 / 意向词 / 评论上限） |
+| GET | `/api/v1/leadgen/tasks` | 任务列表 |
+| GET | `/api/v1/leadgen/tasks/{id}` | 任务详情（含进度与结果） |
+| DELETE | `/api/v1/leadgen/tasks/{id}` | 删除任务 |
+
+> 任务数据存内存，与 `frontend/web` 的 `/leadgen` 页、`frontend/leadapp` 爬虫工程配套。
 
 ### 子服务透传（实际实现在子服务）
 
@@ -247,7 +264,7 @@ jwt_secret         = xxx        # 与子服务共享
 | POST | `/api/v1/assistant/ai/chat` | AI 对话（SSE 流式） |
 | GET | `/health` | 存活探针 |
 
-## 7. 数据库表设计（主服务 db/main，25 张表）
+## 7. 数据库表设计（主服务 db/main，24 张表）
 
 表结构以 `src/backend/server/src/db/engine.cpp` `bootstrapSchema()` 实际建表为准。
 列全字符串存储，无外键。
@@ -272,6 +289,7 @@ jwt_secret         = xxx        # 与子服务共享
 | points | 0 | 主服务点数 |
 | appointed_by | 空 | 任命人 uid |
 | status | enabled | enabled / disabled |
+| avatar | 空 | 头像文件名（存 res/avatars/） |
 | created_at / updated_at | 空 | |
 
 **refresh_tokens** — 刷新令牌（存 SHA-256 哈希，主键 id）
@@ -302,7 +320,7 @@ jwt_secret         = xxx        # 与子服务共享
 
 | 列 | 默认 |
 |----|------|
-| id / name / description(空) / created_by / created_at(空) |
+| id / parent_id(0) / name / description(空) / created_by / created_at(空) |
 
 **department_managers**（唯一键 dept_id,mgr_level）— 多级管理员
 
@@ -356,7 +374,7 @@ jwt_secret         = xxx        # 与子服务共享
 
 | 列 | 默认 |
 |----|------|
-| id / title / intro(空) / detail(空) / sort(0) / enabled(1) / image_key(空) / image_name(空) / attach_key(空) / attach_name(空) / attach_size(0) / created_at(空) / updated_at(空) |
+| id / title / intro(空) / detail(空) / sort(0) / enabled(1) / image_key(空) / image_name(空) / images(空) / attach_key(空) / attach_name(空) / attach_size(0) / created_at(空) / updated_at(空) |
 
 **third_services** — 主页第三方服务入口
 
@@ -370,19 +388,13 @@ jwt_secret         = xxx        # 与子服务共享
 |----|------|
 | k / v(空) / updated_at(空) |
 
-### 7.4 视频 / 即时沟通 / Squad
-
-**video_categories** — 树状分类
+**firewall_ports**（唯一键 port）— 防火墙端口规则
 
 | 列 | 默认 |
 |----|------|
-| id / pid(0) / name / sort(0) / enabled(1) / created_at(空) |
+| id / port / name / description(空) / enabled(0) / created_at(空) / updated_at(空) |
 
-**videos**
-
-| 列 | 默认 |
-|----|------|
-| id / cat_id(0) / title / file_key / file_name / file_size(0) / sort(0) / enabled(1) / uploader_id(0) / created_at(空) |
+### 7.4 即时沟通 / Squad
 
 **chat_channels**
 

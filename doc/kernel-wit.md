@@ -25,20 +25,22 @@ wit（"wit is git" 递归缩写）是**纯 W 语言实现**的分布式版本控
 
 ```
 src/kernel/wit/
-├── src/
-│   ├── main.w         ← 命令分派入口（argv → cmd_*）
-│   ├── repo.w         ← 仓库骨架（.wit/ 目录、HEAD、refs）
-│   ├── object.w       ← 对象库读写（blob/tree/commit，zlib 压缩落盘）
-│   ├── sha1.w         ← 纯 W SHA1 实现
-│   ├── index.w        ← 暂存区（暂存文件、add/rm/reset）
-│   ├── commit.w       ← 提交构建（tree + commit 对象 + log + diff）
-│   ├── branch.w       ← 分支管理（refs/heads 枚举 + checkout 还原）
-│   ├── traverse.w     ← 工作区递归扫描（显式栈迭代，.witignore）
-│   ├── http.w         ← 极简 HTTP 客户端（GET / 收响应 / chunked）
-│   └── gitproto.w     ← pkt-line 报文解析（info/refs 提取 ref 列表）
-├── build.ps1          ← 编译脚本（$PSScriptRoot 相对路径，不硬编码）
-└── PROGRESS.md        ← 进度台账
+└── src/
+    ├── main.w         ← 命令分派入口（argv → cmd_*，import repo/object/index/commit/branch/gitproto）
+    ├── repo.w         ← 仓库骨架（.wit/ 目录、HEAD、refs）
+    ├── object.w       ← 对象库读写（blob/tree/commit，zlib 压缩落盘）
+    ├── sha1.w         ← 纯 W SHA1 实现
+    ├── index.w        ← 暂存区（暂存文件、add/rm/reset）
+    ├── commit.w       ← 提交构建（tree + commit 对象 + log + diff）
+    ├── branch.w       ← 分支管理（refs/heads 枚举 + checkout 还原）
+    ├── traverse.w     ← 工作区递归扫描（显式栈迭代，.witignore）
+    ├── http.w         ← 极简 HTTP 客户端（GET / 收响应 / chunked）
+    ├── gitproto.w     ← pkt-line 报文解析 + cmd_clone（info/refs 握手）
+    └── packfile.w     ← packfile 解析（pk_extract：基础对象落盘，delta 对象暂返回 -2）
 ```
+
+编译由仓库级统一脚本 `script/kernel/kernel_wit_build.ps1` 负责
+（依赖 `output/kernel/wlang_bootstrap.exe`，产物 `output/kernel/wit/wit.exe`）。
 
 ---
 
@@ -59,7 +61,7 @@ src/kernel/wit/
 | `wit checkout <分支>` | 切 HEAD + **自动还原工作区**到该分支 tree | ✅ |
 | `wit branch [name]` | 枚举 refs/heads，当前标 `*`，或新建分支 | ✅ |
 | `.witignore` | 读规则文件，扫描时跳过匹配 | ✅ |
-| `wit clone <url>` | HTTP smart protocol 拉取远程 | 🚧 握手已通，packfile 解析待补 |
+| `wit clone <url>` | HTTP smart protocol 拉取远程 | 🚧 命令已分派 + info/refs 握手已通；`packfile.w` 已写出解析器，但 main.w 尚未 import 接入，且 delta 对象暂不解码 |
 | `wit push` / `pull` | 双向同步 | ❌ 待 clone 落地后开 |
 
 ---
@@ -168,12 +170,12 @@ SHA1 用纯 W 写对了（算术密集），但：
 ## 六、构建与本地运行
 
 ```powershell
-# 当前：未编译验证，代码先行（用户明确要求）
-# 后续编译（宿主 C 后端）：
-powershell -ExecutionPolicy Bypass -File src/kernel/wit/build.ps1
+# 前置：先跑 kernel_assemble_build.ps1 产出 wlang_bootstrap.exe
+powershell -ExecutionPolicy Bypass -File script/kernel/kernel_wit_build.ps1
 ```
 
-预期产物：`wit` 可执行（`wlang_bootstrap` C 后端产出）。
+产物：`output/kernel/wit/wit.exe`（`wlang_bootstrap` 编译 `src/main.w` 产出，
+脚本自动切到 `src/kernel/wit/src` 目录以解析 `import std.*`）。
 
 > 注：wit 当前**尚未真正编译跑通**。所有功能状态基于代码完成度，
 > 实际验证待编译后进行。这是诚实声明——"代码写完"≠"已跑通"。
@@ -189,7 +191,8 @@ powershell -ExecutionPolicy Bypass -File src/kernel/wit/build.ps1
 | 工作区 ≤ 256 文件 | `traverse` 上限 | 固定 arena 限制 |
 | 对象体积不缩 | stored block 无压缩 | zlib 真 Huffman deflate 待补 |
 | 读不了 git 仓库 | 缺完整 inflate（Huffman 解码） | clone/push 落地的真命门 |
-| clone 未接命令分派 | `main.w` 未 import http/gitproto | 握手已通，packfile 解析待补 |
+| packfile 未接入 clone | `main.w` 已 import `gitproto` 并分派 `clone`，但未 import `packfile.w` | 解析器已写出，接入即可 |
+| delta 对象不解码 | `pk_extract` 对 type 6/7 直接返回 -2 | clone 遇 delta 仓库仍会失败 |
 | push/pull | 需 upload-pack / receive-pack 双向 | 待 clone 落地后开 |
 | merge/rebase | 三方合并算法 | 纯 W 可写，冲突策略待定 |
 | HTTPS | 当前仅明文 HTTP | TLS 需额外栈，暂不支持 |

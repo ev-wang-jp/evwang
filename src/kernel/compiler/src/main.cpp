@@ -280,6 +280,7 @@ int main(int argc, char** argv) {
     }
 
     monomorphize(m);
+    std::cerr << "[DEBUG] after monomorphize, funcs=" << m.funcs.size() << "\n";
     // 单态化产生了具体类型的克隆函数，重新类型检查一遍（泛型体仍被跳过）
     {
         TypeChecker tc2;
@@ -289,17 +290,25 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    std::cerr << "[DEBUG] after tc2\n";
     foldConstants(m);
+    std::cerr << "[DEBUG] after fold\n";
     inlineFunctions(m);
+    std::cerr << "[DEBUG] after inline\n";
     eliminateCommonSubexpressions(m);
+    std::cerr << "[DEBUG] after cse\n";
     loopInvariantCodeMotion(m);
+    std::cerr << "[DEBUG] after licm\n";
     eliminateDeadCode(m);
+    std::cerr << "[DEBUG] after dce\n";
     eliminateDeadStores(m);
+    std::cerr << "[DEBUG] after dse\n";
     staticAnalysis(m);
+    std::cerr << "[DEBUG] after sa\n";
 
     if (target == "c") {
         std::string err;
-        std::string cText = genC(m, err);
+        std::string cText = genC(m, err, safeMode);
         if (!err.empty()) { std::cerr << "codegen(c) error: " << err << "\n"; return 1; }
         std::string cFile = base + ".c";
         { std::ofstream f(cFile); f << cText; }

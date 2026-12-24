@@ -1,12 +1,9 @@
 # Web 前端（使用方法）
 
-> **⚠️ 当前状态：`src/frontend/web/` 目录在本检出中不存在。**
-> 本文件为历史设计文档，描述 Vue3 + Vite + Element Plus 技术栈的 Web 管理端。
-> 构建脚本 `script/frontend/front_web_build.sh` 仍在，但运行会因源码缺失而失败。
-> 如需恢复，请从历史分支取回 `src/frontend/web/` 源码。
-
 `src/frontend/web` 是后端的配套 Web 管理端：Vue3 + Vite + Element Plus +
-Pinia + vue-i18n + vue-router。页面与后端模块一一对应，构建产物由后端静态托管。
+Pinia + vue-i18n + vue-router。页面与后端模块一一对应，构建产物由后端静态托管，
+统一归集到 `output/frontend/web/`（`script/frontend/front_web_build.sh` 封装构建，
+发布后自动清理中间 `dist/`）。
 
 ## 开发 / 构建
 
@@ -21,7 +18,7 @@ npm run preview   # 本地预览构建产物
 ## 运行环境与配置
 
 - 后端接口基址：`src/api/http.js` 中统一配置，默认同源（`/api/v1`）。
-- 语言：zh / en / ja 三语（`src/i18n/`），右上角语言切换。
+- 语言：zh / en / ja / ko / fr / de / es / ru 八语（`src/i18n/locales/`），右上角语言切换。
 - 登录：`/login`，使用后端账号（超管 `admin` 初始密码见 config.example.conf）。
 
 ## 页面功能一览
@@ -31,6 +28,7 @@ npm run preview   # 本地预览构建产物
 - `/login`：登录
 - `/third-party`：第三方服务入口
 - `/meal`：吃了么（菜品 / 做法步骤 / 点击热度）
+- `/leadgen`：获客查询（对接 leadapp，任务创建 / 进度 / 结果）
 - `/self-apps`：自营项目列表（名称 + 介绍 + 下载入口）
 - `/apps/:slug`：自营项目详情（介绍 + 下载）
 

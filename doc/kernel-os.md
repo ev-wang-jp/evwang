@@ -109,7 +109,7 @@ src/kernel/
 | （衍生接口）Shell | `shell_ls/cat/exec`, `task_shell` | help/ls/cat/apprun/fs-test/net-init |
 | 窗口管理器（gui.w） | `gui_init/gui_pump/gui_dispatch`，`gui_win_create/destroy/move/resize/raise/set_title`，`gui_fill/rect/line/text`，`gui_ev_pack/push/pop/has` | 单根窗口树（Z 序）+ 全量重合成 + 鼠标命中测试 + 异步事件队列；`SYS_GUI_*` 48..57 |
 | GUI 编译开关（gui_cfg.w） | `GUI_ENABLED` | 桌面版=1；服务器版由构建脚本 `-NoGUI` 置 0 |
-| WOSA 映像内嵌（wosar.w） | 十六进制字面量内嵌映像 | `gen_wosar.ps1` 将 `*.wosa` 编为字面量，开机时一次性解码写入磁盘（seed_apps_to_disk），运行时纯文件系统加载 |
+| WOSA 映像内嵌（wosar.w） | 十六进制字面量内嵌映像 | 构建时由 `kernel_os_build.ps1` [2/4] 步将 `*.wosa` 编为字面量（基于 `exec/wosar.tpl` 模板），开机时一次性解码写入磁盘（seed_apps_to_disk），运行时纯文件系统加载 |
 
 ### kmain 启动序列（严格三层依赖）
 
@@ -163,7 +163,7 @@ serial_init()            ← HAL 先开串口（调试通道）
 - `cow_init` 在 fork 之前：建立 `page_ref[16384]` 物理页引用计数表。
 - `smp_start_aps` 尚未实现：ACPI/MADT 扫描、BSP LAPIC、IOAPIC 重定向等基础设施已就绪并在 kmain 中调用，但 SIPI+INIT 唤醒从核的汇编 trampoline 未编写，当前系统仅 BSP 单核心运行。
 - 内核只启动 `init`（PID 1，`PROC_SERVICE`），其余进程（wnet/wcfg/wlog/shell）
-  统一由 init 经 `SYS_SPAWN` 拉起并回收僵尸；服务映像经 `gen_wosar.ps1` 内嵌于 wosar.w。
+  统一由 init 经 `SYS_SPAWN` 拉起并回收僵尸；服务映像由 `kernel_os_build.ps1` [2/4] 步内嵌于 wosar.w。
 - `gui_init`/`gui_pump` 由 `GUI_ENABLED` 门控：服务器版（`-NoGUI`）编译为 no-op，
   桌面版才启用窗口管理器与鼠标输入泵。
 
@@ -238,7 +238,7 @@ GUI 采用「HAL 帧缓冲/鼠标 → 执行体窗口管理器 → 用户态库 
 ## 用户态进程（服务）
 
 内核只启动 `init`（PID 1），其余进程统一由 init 经 `SYS_SPAWN` 拉起。各进程均为
-`-app` 编译出的 WOSA 映像，经 `gen_wosar.ps1` 内嵌进内核（wosar.w）。
+`-app` 编译出的 WOSA 映像，由 `kernel_os_build.ps1` [2/4] 步内嵌进内核（wosar.w）。
 
 | 进程 | 类型 | 职责 |
 |------|------|------|
@@ -397,7 +397,8 @@ API：`dm_drv_register(id, type)` 登记驱动；`dm_begin(type, src, dst, cmd)`
 ### 陈旧 WOSA 映像陷阱
 
 自举编译器 `wlang_bootstrap.exe` 每次更新后，**必须重新编译全部用户态应用**
-（`init/wnet/shell/wcfg/wlog`）为 `.wosa` 再 `gen_wosar.ps1`。曾因 wnet.wosa 停留在
+（`init/wnet/shell/wcfg/wlog`）为 `.wosa` 并重新跑 `kernel_os_build.ps1`
+（其 [2/4] 步会重新内嵌映像）。曾因 wnet.wosa 停留在
 旧编译器版本，旧代码在 `wos_mq_open()` 处死循环，导致启动卡在
 `[wnet] booting network service...` 之后。
 
@@ -410,47 +411,47 @@ API：`dm_drv_register(id, type)` 登记驱动；`dm_begin(type, src, dst, cmd)`
 
 ## 构建
 
-```bash
-# Windows (PowerShell) —— 完整构建顺序（自举编译器 → 应用 → 内核 → ISO）
+```powershell
+# Windows (PowerShell) —— 完整构建顺序（先自举编译器，再一站式内核构建）
 powershell -ExecutionPolicy Bypass -File script/kernel/kernel_assemble_build.ps1   # 1. 自举编译器 wlang_bootstrap.exe
-# 2. 编译用户态应用为 *.wosa（必须在 src/kernel/os/user 下执行，供 import std.* 解析）：
-#      & output\kernel\wlang_bootstrap.exe init.w -app -o output\kernel\os\init.wosa   （init/wnet/shell/wcfg/wlog 同法）
-powershell -ExecutionPolicy Bypass -File script/kernel/gen_wosar.ps1               # 3. 内嵌 WOSA 映像 → exec/wosar.w
-powershell -ExecutionPolicy Bypass -File script/kernel/kernel_os_build.ps1         # 4. 编译内核（桌面版，含 GUI）
-powershell -ExecutionPolicy Bypass -File script/kernel/kernel_os_build.ps1 -NoGUI  # 4'. 服务器版（不含 GUI）
-python script/kernel/build_iso.py                                                  # 5. 纯 Python 生成 El Torito 可引导 ISO
-
-# Linux / macOS / WSL
-bash script/kernel/kernel_assemble_build.sh
-bash script/kernel/kernel_os_build.sh
+powershell -ExecutionPolicy Bypass -File script/kernel/kernel_os_build.ps1        # 2. 一站式（桌面版，含 GUI）
+powershell -ExecutionPolicy Bypass -File script/kernel/kernel_os_build.ps1 -NoGUI # 2'. 服务器版（不含 GUI）
 ```
 
-- `-NoGUI`：服务器版编译开关，编译前把 `exec/gui_cfg.w` 的 `GUI_ENABLED` 置 0，
-  窗口管理器/鼠标输入泵编译为 no-op，编译后恢复原值。
-- `gen_wosar.ps1`：把 `output/kernel/os/{init,wnet,shell,wcfg,wlog}.wosa` 编为十六进制
-  字面量写入 `exec/wosar.w`，突破 ext2 单文件 12KB 上限。
-- 应用编译必须在 `src/kernel/os/user` 目录下执行：自举编译器按 `stdlib/<plat>/<rel>.w`
-  → `stdlib/<rel>.w` → `<rel>.w` 顺序解析 `import std.*`，CWD 错误会导致找不到模块。
+`kernel_os_build.ps1` 为一站式入口，内部四步（见脚本头注释）：
 
-内核由自举编译器 `wlang_bootstrap` 的 `-native` 裸机后端**直接生成** flat 映像，
-不再依赖外部裸机 C 工具链（`x86_64-elf-gcc` / `clang`）。
+1. **[1/4] 编译用户态应用**：在 `src/kernel/os/user` 目录下执行
+   `wlang_bootstrap.exe <n>.w -app -o output/kernel/os/<n>.wosa`，
+   依次编译 `init/wnet/shell/wcfg/wlog` 五个应用。
+2. **[2/4] 内嵌 WOSA 映像**：读 `src/kernel/os/kernel/exec/wosar.tpl` 模板，把五个
+   `.wosa` 文件编为十六进制字面量、替换模板中的 `__HEX_<NAME>__` 占位符，
+   写出 `exec/wosar.w`，突破 ext2 单文件 12KB 上限。
+3. **[3/4] 编译内核**：在 `src/kernel/os/kernel` 目录下执行
+   `wlang_bootstrap.exe kstart.w -native -o output/kernel/os/kernel.bin`；
+   桌面版 GUI_ENABLED=1，`-NoGUI` 时先把 `exec/gui_cfg.w` 的
+   `GUI_ENABLED` 置 0、编译后自动恢复原值。
+4. **[4/4] 打包 ISO**：把内嵌的纯 Python ISO 生成器临时写到
+   `output/kernel/os/_iso_builder.py`，生成 `wosa.iso` 后即删除该临时文件。
+
+- 应用编译与内核编译都依赖 CWD 解析 `import std.*`（`stdlib/<plat>/<rel>.w`
+  → `stdlib/<rel>.w` → `<rel>.w`），脚本已自动 `Push-Location` 到对应源码目录，
+  手动调用编译器时必须切到正确目录。
+- 内核由自举编译器 `wlang_bootstrap` 的 `-native` 裸机后端**直接生成** flat 映像，
+  不再依赖外部裸机 C 工具链（`x86_64-elf-gcc` / `clang`）。
 
 产物（`output/kernel/os/`）：
 
 | 文件 | 说明 |
 |------|------|
 | `kernel.bin` | Multiboot v1 裸 flat 映像（固定 VMA 0x100000），由 `-native` 后端直接生成 |
-| `wosa.iso` | El Torito (no-emulation) + ISO9660 可引导光盘，纯 Python 由 `build_iso.py` 生成（无 WSL / grub-mkrescue 依赖），VMware 挂光驱启动 |
-
-> 注：`kernel_os_build.ps1` 第 [2/2] 步的 GRUB2 ISO 打包为可选，仅当存在 WSL / MSYS2 的
-> `grub-mkrescue` 时才生成；Windows 下实际用 `build_iso.py` 产出 `wosa.iso`。
+| `wosa.iso` | El Torito (no-emulation) + ISO9660 可引导光盘，由 `kernel_os_build.ps1` 内嵌的纯 Python 生成器产出（无 WSL / grub-mkrescue 依赖），VMware 挂光驱启动 |
 
 ---
 
 ## 引导流程（BIOS → El Torito 引导器 → WOS）
 
-`build_iso.py` 生成 El Torito (no-emulation) 光盘，内置 16 位引导器（`loader.bin`），
-不依赖 GRUB：
+`kernel_os_build.ps1` [4/4] 步内嵌的纯 Python 生成器产出 El Torito (no-emulation)
+光盘，内置 16 位引导器（`loader.bin`），不依赖 GRUB：
 
 ```
 BIOS → 读 Boot Catalog → 载入 loader.bin 到 0x7C00
@@ -461,9 +462,9 @@ BIOS → 读 Boot Catalog → 载入 loader.bin 到 0x7C00
   → call kmain（@noReturn，永不返回）
 ```
 
-kernel.bin 头部仍保留 Multiboot v1 头（`magic=0x1BADB002`），因此也可由 GRUB2
-的 `multiboot` 命令加载（WSL / MSYS2 有 `grub-mkrescue` 时的可选路径）；Windows 下
-默认走上述 El Torito 引导器。
+kernel.bin 头部仍保留 Multiboot v1 头（`magic=0x1BADB002`），因此理论上也可由
+GRUB2 的 `multiboot` 命令加载；当前构建产物默认走上述 El Torito 引导器，
+不再包含 grub-mkrescue 打包路径。
 
 ```
 [0x0000) Multiboot v1 头   magic=0x1BADB002 flags=PAGE_ALIGN|MEMORY_INFO

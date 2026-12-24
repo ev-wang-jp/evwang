@@ -49,6 +49,7 @@ enum class Tok {
 
     LParen, RParen, LBrace, RBrace, LBracket, RBracket,
     Comma, Semicolon, Colon, Arrow, Dot, Amp, Star,
+    Question,
 
     Plus, Minus, Star2, Slash, Percent,
     Eq, EqEq, NotEq, Lt, Gt, Le, Ge,
@@ -83,12 +84,14 @@ enum class ExprKind {
     Cast, Index, Member,
     MethodCall,
     Star,
+    Ternary,
     // 新增
     GcNew,          // gc new T / gc new T(args...)
     StackNew,       // stack new T
     ChanMake,       // chan(elemSize, cap)
     ChanRecv,       // <- ch  (recv from channel)
     GoCall,         // go fn(args...)
+    ArrayInit,      // {elem1, elem2, ...} 数组初始化列表
 };
 
 struct Expr {
@@ -114,6 +117,10 @@ struct Expr {
     ExprPtr base, index;
     ExprPtr object;
     std::string member;
+
+    // Ternary: cond ? lhs : rhs
+    ExprPtr ternCond;
+    ExprPtr ternThen, ternElse;
 
     // GcNew / StackNew
     Type allocType;         // 要分配的类型（Obj / U32 等）
@@ -160,6 +167,8 @@ struct Stmt {
     std::string letName;
     ExprPtr init;
     int arraySize = 0;
+    std::vector<int> arraySizes;  // 多维数组各维大小
+    std::vector<std::string> arraySizeNames; // 标识符形式的数组大小（如 BP_MAX）
     std::vector<ExprPtr> printItems;
     ExprPtr retExpr;
     ExprPtr cond;
@@ -274,6 +283,7 @@ struct LocalInfo {
     int elemCount = 0;
     Type type;
     int reg = -1;  // 持久寄存器分配（-1 = 未分配，用栈）
+    std::vector<int> arrayDims;  // 多维数组各维大小（仅数组变量使用）
 };
 
 } // namespace wlang

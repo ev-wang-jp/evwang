@@ -12,7 +12,8 @@ src/
 ├── backend/meal_server     独立餐品服务（菜品 / 做法步骤 / 点击热度）→ meal_server
 ├── frontend/assistant  PC 助手（Qt6 桌面工具集，几十个功能 Tab）
 ├── frontend/factory-com 工厂通讯（uni-app 单工程：管理员 H5 上位机 + 安卓客户端 App）
-├── frontend/leadapp    获客查询 Agent（Python FastAPI + Playwright，已打包为 Electron 桌面应用）
+├── frontend/leadapp    获客查询 Agent（Python FastAPI + Playwright，纯 Web 工程）
+├── frontend/web        Web 管理端（Vue3 + Vite，由主服务静态托管）
 └── kernel/             W 语言生态
  │   ├── compiler        W 语言编译器（C++ 种子 → 纯 W 自举）
     ├── os              WOS 操作系统内核（W 实现）
@@ -24,8 +25,8 @@ src/
 
 - **backend/server**：一体化主服务后端，自研 HTTP/路由 + 静态托管（替代 nginx）。
   覆盖鉴权(JWT/PBKDF2)、Git 托管、工单/PR/发布、项目/部门/用户管理（多级职级）、
-  内部邮件、短信、视频、工作量、内容、Squad、网络服务、Assistant 等模块。
-  数据存自研单文件表引擎（单根目录 `db/main/*.tbl`），启动时程序化建表。
+  内部邮件、短信、工作量、门面内容、Squad、网络反代/防火墙、获客线索、Assistant 等模块。
+  数据存自研单文件表引擎（单根目录 `db/main/*.tbl`，24 张表），启动时程序化建表。
 
 - **backend/stock_server**：股票独立服务，转发新浪实时行情，预定义量化交易 6 张表
   （行情快照、K 线、策略、持仓、交易等），后续量化功能直接在表结构上扩展。
@@ -66,7 +67,8 @@ src/
 
 - **kernel/wit**：纯 W 实现的分布式版本控制系统，对象格式与 git 兼容（SHA1 内容寻址
   + zlib 压缩对象），远程互操作走 HTTP smart protocol。当前本地闭环（init/add/commit/log/
-  diff/status/branch/checkout）已完成，clone/push 待补。
+  diff/status/branch/checkout）已完成；clone 命令已分派、info/refs 握手已通，
+  packfile 解析器已写出但尚未接入（delta 对象暂不解码），push/pull 待 clone 落地后开。
 
 ## 构建与部署（script/）
 
@@ -78,11 +80,14 @@ src/
 output/
 ├── backend/{main_server,stock_server,language_server,meal_server}  后端可执行
 ├── frontend/
-│   ├── assistant/           PC 助手（含 tools/）
-│   └── factory-com/         工厂通讯（h5/ 管理端静态页 + app/ 安卓客户端资源包）
+│   ├── web/                Web 管理端静态页（Vue3 build 产物）
+│   ├── assistant/          PC 助手（含 tools/）
+│   ├── factory-com/        工厂通讯（h5/ 管理端静态页 + app/ 安卓客户端资源包）
+│   └── leadapp/            获客 Agent（Python 源码 + 模板 + 静态）
 └── kernel/
     ├── wlang_bootstrap.exe  W 自举编译器（110MB x86_64 PE）
     ├── os/kernel.bin         WOS 内核映像
+    ├── os/wosa.iso          WOS 可引导光盘映像（El Torito，纯 Python 生成）
     ├── wdb/wdb.exe           W 调试器
     └── wit/wit.exe           W 版 git
 ```
@@ -94,10 +99,10 @@ output/
 | `back_stock_server_build.sh` | 单独编译股票服务 | `output/backend/stock_server` |
 | `back_language_server_build.sh` | 单独编译语言服务 | `output/backend/language_server` |
 | `back_meal_server_build.sh` | 单独编译餐品服务 | `output/backend/meal_server` |
-| `front_web_build.sh` | Web 前端构建（npm）⚠️ web/ 目录本检出缺失，脚本待源码回归 | `output/frontend/web/` |
+| `front_web_build.sh` | Web 前端构建（npm install + build，产物发布到 output/ 后清理 dist/） | `output/frontend/web/` |
 | `front_assistant_build.sh` | PC 助手构建（cmake+Qt6，`-e online\|offline`） | `output/frontend/assistant/` |
 | `front_factory_build.sh` | 工厂通讯构建（uni-app：H5 管理端 + App 资源包） | `output/frontend/factory-com/` |
-| `front_leadapp_build.sh` | 获客 Agent 打包（Electron：源码 + 模板 + 静态） | `output/frontend/leadapp/` |
+| `front_leadapp_build.sh` | 获客 Agent 打包（Python 源码 + 模板 + 静态） | `output/frontend/leadapp/` |
 | `kernel_assemble_build.ps1` | W 编译器自举构建（Windows：cmake 种子 -> parser.w 自举） | `output/kernel/wlang_bootstrap.exe` |
 | `kernel_os_build.ps1` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
 | `kernel_wdb_build.ps1` / `.sh` | W 调试器编译（Win/Linux） | `output/kernel/wdb/wdb(.exe)` |
@@ -119,7 +124,7 @@ Web 上传启动命令留空即可对齐。
 # 1. 编译
 bash script/backend/back_server_build.sh        # 主服务（cmake + g++ + libssl）
 bash script/backend/back_meal_server_build.sh   # 餐品子服务（如需「吃了么」）
-# bash script/frontend/front_web_build.sh        # Web 前端（⚠️ web/ 源码本检出缺失）
+bash script/frontend/front_web_build.sh         # Web 前端（Vue3 管理端）
 powershell script/kernel/kernel_assemble_build.ps1  # W 编译器（cmake 种子 -> parser.w 自举）
 
 # 2. 部署主服务（root）

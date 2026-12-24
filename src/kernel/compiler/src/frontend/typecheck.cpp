@@ -58,6 +58,12 @@ bool TypeChecker::isCompatible(const Type& expected, const Type& actual) {
     if (expAbstract || actAbstract) return true;
     if (expected.kind == actual.kind) return true;
     if (isIntKind(expected.kind) && isIntKind(actual.kind)) return true;
+    // 整数 0 可赋值给指针（null）
+    if (expected.kind == TypeKind::Ptr && isIntKind(actual.kind)) return true;
+    if (isIntKind(expected.kind) && actual.kind == TypeKind::Ptr) return true;
+    // Str（wstring）接受整数（0 = null string）
+    if (expected.kind == TypeKind::Str && isIntKind(actual.kind)) return true;
+    if (isIntKind(expected.kind) && actual.kind == TypeKind::Str) return true;
     if ((expected.kind == TypeKind::Str && actual.kind == TypeKind::Ptr) ||
         (expected.kind == TypeKind::Ptr && actual.kind == TypeKind::Str)) return true;
     // u8 数组作为字符串缓冲时，u8 和 wptr/wstring 兼容（简化数组类型系统）
@@ -123,9 +129,11 @@ Type TypeChecker::checkExpr(Expr* e) {
                 e->op == Tok::Slash || e->op == Tok::Percent ||
                 e->op == Tok::Shl || e->op == Tok::Shr ||
                 e->op == Tok::Amp || e->op == Tok::BitOr || e->op == Tok::BitXor) {
-                bool ptrArith = (e->op == Tok::Plus || e->op == Tok::Minus) &&
+                bool ptrArith =
                     ((lt.kind == TypeKind::Ptr && isIntKind(rt.kind)) ||
-                     (rt.kind == TypeKind::Ptr && isIntKind(lt.kind)));
+                     (rt.kind == TypeKind::Ptr && isIntKind(lt.kind)) ||
+                     (lt.kind == TypeKind::Str && isIntKind(rt.kind)) ||
+                     (rt.kind == TypeKind::Str && isIntKind(lt.kind)));
                 if (!ptrArith && (!isNumeric(lt) || !isNumeric(rt))) {
                     std::ostringstream ss;
                     ss << "arithmetic operator requires numeric operands, got "
@@ -167,6 +175,7 @@ Type TypeChecker::checkExpr(Expr* e) {
                     return *lt;
                 }
             }
+            if (e->target) checkExpr(e->target.get());
             e->type = rt;
             return rt;
         }
@@ -238,10 +247,27 @@ Type TypeChecker::checkExpr(Expr* e) {
             return t;
         }
 
+        case ExprKind::Ternary: {
+            checkExpr(e->ternCond.get());
+            Type tt = checkExpr(e->ternThen.get());
+            Type et = checkExpr(e->ternElse.get());
+            e->type = tt;
+            return tt;
+        }
+        case ExprKind::ArrayInit: {
+            Type elemType;
+            for (auto& a : e->args) elemType = checkExpr(a.get());
+            e->type = elemType;
+            return elemType;
+        }
+
         case ExprKind::GcNew:
         case ExprKind::StackNew: {
             for (auto& a : e->allocArgs) checkExpr(a.get());
             e->type.kind = TypeKind::Ptr;
+            if (e->allocType.kind == TypeKind::Obj) {
+                e->type.objName = e->allocType.objName;
+            }
             return e->type;
         }
 
@@ -296,6 +322,10 @@ void TypeChecker::checkStmt(Stmt* s) {
                        << "' of type " << kindName(t.kind)
                        << " with " << kindName(it.kind);
                     report(s, ss.str());
+                }
+                if (it.kind == TypeKind::Ptr && !it.objName.empty()) {
+                    t.objName = it.objName;
+                    s->letType = t;
                 }
             }
             declareVar(s->letName, t);
@@ -424,6 +454,88 @@ bool TypeChecker::check(Module& m, std::string& err) {
     for (auto& s : m.exports) {
         if (funcSig_.count(s.name) == 0) funcSig_[s.name] = s;
     }
+
+    // 注册内置函数
+    auto addBuiltin = [&](const std::string& name, Type ret, std::vector<Type> params, bool variadic = false) {
+        if (funcSig_.count(name) == 0) {
+            FnSig sig; sig.name = name; sig.retType = ret; sig.variadic = variadic;
+            for (size_t i = 0; i < params.size(); i++) {
+                Param p; p.type = params[i]; p.name = "arg" + std::to_string(i);
+                sig.params.push_back(p);
+            }
+            funcSig_[name] = sig;
+        }
+    };
+    Type voidT; voidT.kind = TypeKind::Void;
+    Type strT; strT.kind = TypeKind::Str;
+    Type ptrT; ptrT.kind = TypeKind::Ptr;
+    Type w32T; w32T.kind = TypeKind::W32;
+    Type w64T; w64T.kind = TypeKind::W64;
+    addBuiltin("println", voidT, {strT});
+    addBuiltin("print", voidT, {strT});
+    addBuiltin("puts", w32T, {strT});
+    addBuiltin("printf", w32T, {strT}, true);
+    addBuiltin("malloc", ptrT, {w64T});
+    addBuiltin("free", voidT, {ptrT});
+    addBuiltin("memcpy", ptrT, {ptrT, ptrT, w64T});
+    addBuiltin("memset", ptrT, {ptrT, w32T, w64T});
+    addBuiltin("strlen", w64T, {strT});
+    addBuiltin("strcmp", w32T, {strT, strT});
+    addBuiltin("strcpy", ptrT, {ptrT, strT});
+    addBuiltin("strcat", ptrT, {ptrT, strT});
+    addBuiltin("exit", voidT, {w32T});
+    addBuiltin("abort", voidT, {});
+    addBuiltin("open", w32T, {strT, w32T});
+    addBuiltin("read", w64T, {w32T, ptrT, w64T});
+    addBuiltin("write", w64T, {w32T, ptrT, w64T});
+    addBuiltin("close", w32T, {w32T});
+    addBuiltin("lseek", w64T, {w32T, w64T, w32T});
+    addBuiltin("mkdir", w32T, {strT, w32T});
+    addBuiltin("mkdir_r", w32T, {strT});
+    addBuiltin("file_read_all", w32T, {strT, ptrT, w32T});
+    addBuiltin("file_write_all", w32T, {strT, ptrT, w32T});
+    addBuiltin("file_exists", w32T, {strT});
+    addBuiltin("getcwd", ptrT, {ptrT, w64T});
+    addBuiltin("chdir", w32T, {strT});
+    addBuiltin("rename", w32T, {strT, strT});
+    addBuiltin("unlink", w32T, {strT});
+    addBuiltin("spawn", w32T, {ptrT});
+    addBuiltin("waitpid", w32T, {w32T, ptrT, w32T});
+    addBuiltin("pipe", w32T, {ptrT});
+    addBuiltin("fork", w32T, {});
+    addBuiltin("execvp", w32T, {strT, ptrT});
+    addBuiltin("signal", ptrT, {w32T, ptrT});
+    addBuiltin("alarm", w32T, {w32T});
+    addBuiltin("time", w64T, {ptrT});
+    addBuiltin("clock", w64T, {});
+    addBuiltin("system", w32T, {strT});
+    addBuiltin("getpid", w32T, {});
+    addBuiltin("getppid", w32T, {});
+    addBuiltin("isatty", w32T, {w32T});
+    addBuiltin("access", w32T, {strT, w32T});
+    addBuiltin("stat", w32T, {strT, ptrT});
+    addBuiltin("opendir", ptrT, {strT});
+    addBuiltin("readdir", ptrT, {ptrT});
+    addBuiltin("closedir", w32T, {ptrT});
+    addBuiltin("getenv", ptrT, {strT});
+    addBuiltin("setenv", w32T, {strT, strT, w32T});
+    addBuiltin("htonl", w32T, {w32T});
+    addBuiltin("htons", w32T, {w32T});
+    addBuiltin("ntohl", w32T, {w32T});
+    addBuiltin("ntohs", w32T, {w32T});
+    addBuiltin("socket", w32T, {w32T, w32T, w32T});
+    addBuiltin("connect", w32T, {w32T, ptrT, w32T});
+    addBuiltin("bind", w32T, {w32T, ptrT, w32T});
+    addBuiltin("listen", w32T, {w32T, w32T});
+    addBuiltin("accept", w32T, {w32T, ptrT, ptrT});
+    addBuiltin("send", w64T, {w32T, ptrT, w64T, w32T});
+    addBuiltin("recv", w64T, {w32T, ptrT, w64T, w32T});
+    addBuiltin("setsockopt", w32T, {w32T, w32T, w32T, ptrT, w32T});
+    addBuiltin("inet_pton", w32T, {w32T, strT, ptrT});
+    addBuiltin("inet_ntop", ptrT, {w32T, ptrT, ptrT, w64T});
+    addBuiltin("gethostbyname", ptrT, {strT});
+    addBuiltin("sleep", voidT, {w32T});
+    addBuiltin("usleep", w32T, {w64T});
 
     openScope();
     for (auto& g : m.globalInit) {

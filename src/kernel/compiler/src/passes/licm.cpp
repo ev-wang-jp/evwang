@@ -35,6 +35,9 @@ static bool exprDependsOn(const Expr* e, const std::unordered_set<std::string>& 
     if (exprDependsOn(e->base.get(), vars)) return true;
     if (exprDependsOn(e->index.get(), vars)) return true;
     if (exprDependsOn(e->object.get(), vars)) return true;
+    if (exprDependsOn(e->ternCond.get(), vars)) return true;
+    if (exprDependsOn(e->ternThen.get(), vars)) return true;
+    if (exprDependsOn(e->ternElse.get(), vars)) return true;
     for (auto& a : e->allocArgs) if (exprDependsOn(a.get(), vars)) return true;
     if (exprDependsOn(e->chanCap.get(), vars)) return true;
     if (exprDependsOn(e->recvChan.get(), vars)) return true;
@@ -84,7 +87,12 @@ static void processStmt(Stmt* s, std::vector<StmtPtr>* parentBody) {
     }
 
     if (s->kind == StmtKind::Block) {
-        for (auto& st : s->body) processStmt(st.get(), &s->body);
+        size_t n = s->body.size();
+        for (size_t i = 0; i < n; i++) {
+            if (i >= s->body.size()) break;
+            processStmt(s->body[i].get(), &s->body);
+            n = s->body.size();
+        }
     }
 }
 
