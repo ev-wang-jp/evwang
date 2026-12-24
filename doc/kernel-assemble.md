@@ -17,7 +17,7 @@ W 语言的所有设计取舍都必须服从以下 9 条目标。语言**尚未�
 | 3 | **能编写现代操作系统** | 🟢 达成 | WOS 即为证据：31 模块三层架构、ext2、TCP/IP 全栈、fork/COW、ring3 用户态、58 号系统调用、窗口管理器（见 kernel-os.md） |
 | 4 | **舍弃 DLL/.so/.a 等库依赖**：编译产物为单个独立可执行文件 | 🟢 达成 | runtime（`stdlib/_runtime_shim.c` + `backend/c/runtime/`）与用户代码**一起编译**进同一产物（§14）；最终产物为单个 PE / ELF64 / flat / WOSA 映像，裸机路径无 libc、无 CRT、无外部库拖带 |
 | 5 | **语言定型后永不更新**：稳定向后兼容 | ⚪ 演进中 | 特性仍在持续添加（泛型单态化、f32/f64、常数折叠、死代码消除 pass，§17）；此条为冻结承诺，定型前不适用 |
-| 6 | **使用简单**：C++ 工程师可直接上手 | 🟢 达成 | 语法接近 C；刻意无 `+=`/`++`/`?:`（§三）、无函数重载/默认参数/命名参数（§五）、无继承无接口（§二） |
+| 6 | **使用简单**：C++ 工程师可直接上手 | 🟢 达成 | 语法接近 C；刻意无 `+=`/`++`/`--`（§三）、无函数重载/默认参数/命名参数（§五）、无继承无接口（§二） |
 | 7 | **舍弃 C++ 臃肿语法**：不要模板、多重继承、复杂异常 | 🟡 基本达成 | 无任何继承（连单继承都没有）、无重载；异常为 setjmp/longjmp 简化链（§九），非 C++ 对象模型式异常展开。泛型 `fn name<T>` 单态化（§二/§17）是**有限复用机制**——无特化、无 SFINAE、无模板元编程，刻意与 C++ 模板划清界限 |
 | 8 | **编译器本身可在 Windows/Linux/macOS 上编译** | 🟢 达成 | CMake 统一入口产三种子编译器 `wlang_win`/`wlang_linux`/`wlang_mac`（§一/§15），平台差异由编译器源码内条件编译抹平 |
 | 9 | **编译器可交叉编译到其他目标平台** | 🟢 达成 | 三个后端：x86_64-win PE / arm64-linux ELF64 / C 文本（§15）；种子编译器 `-target` 分发，自举编译器另支持 `-native`（x86-64 裸机 flat）与 `-app`（WOSA） |
@@ -89,7 +89,32 @@ w32 counter = 40;
 uw64 big = 0x1122334455667788;
 uw8 buf[256];           // C 风格静态数组
 wptr p = 0;             // 空指针 = 0
+w32* np = 0;            // C 风格指针声明（type*）
+char c = 'A';           // 字符字面量（单引号，支持 \n \t \r）
 ```
+
+### 数组（静态、多维、初始化列表）
+
+```w
+w8 digits[4] = {'1','2','3','4'};     // 字符数组 + 初始化列表
+w8 fb_font[128 * 16];                 // 数组大小支持编译期常量表达式
+w8 empty[] = {1, 2, 3, 4};           // 空 [] 从初始化列表推断大小
+w32 matrix[4][4];                     // 多维数组（行优先存储）
+w32 row[3] = {1, 2, 3};              // 数组初始化列表 {...}
+```
+
+> 数组元素在栈上按 8 字节 slot 对齐；多维数组按行优先（C 语义）存储。
+> `[]` 空声明结合初始化列表时，编译器自动推断元素个数。
+
+### 类型转换（C 风格 cast）
+
+```w
+(void)cr3_val;                        // 丢弃返回值
+wptr addr = (wptr)0x100000;           // 整数转指针
+w32 v = (w32)some_ptr;                // 指针转整数
+```
+
+> 兼容规则：整数 0 可赋值给指针/字符串（null）；`wstring` 与 `wptr` 互相兼容；`u8` 与指针/字符串兼容（u8 数组作为字符串缓冲）。
 
 ### 对象（极简 POD）
 
@@ -110,7 +135,7 @@ w32 off = @of(RegBlock, data);   // 编译期常量
 | 优先级 | 类别 | 运算符 |
 |--------|------|--------|
 | 1 | 成员访问 | `.` `()` `[]` |
-| 2 | 一元 | `-` `!` `~` `&`（取函数地址） |
+| 2 | 一元 | `-` `!` `~` `*`（解引用） `&`（取地址） |
 | 3 | 乘除模 | `*` `/` `%` |
 | 4 | 加减 | `+` `-` |
 | 5 | 移位 | `<<` `>>` |
@@ -120,10 +145,11 @@ w32 off = @of(RegBlock, data);   // 编译期常量
 | 9 | 按位异或 | `^` |
 | 10 | 按位或 | `|` |
 | 11 | 逻辑与 | `&&` |
-| 12 | 逻辑或 | `||` |
-| 13 | 赋值 | `=` |
+| 12 | 逻辑或 | `\|\|` |
+| 13 | 条件 | `?:`（三元） |
+| 14 | 赋值 | `=` |
 
-**没有** `+=`、`++`、`?:`。指针算术按**字节偏移**。
+**没有** `+=`、`++`、`--`。指针算术按**字节偏移**，且指针与整数之间的加减运算均允许。
 
 ---
 
@@ -147,15 +173,33 @@ w32 add(w32 a, w32 b) { return a + b; }
 // 导出（可被外部链接）
 @export w32 strlen(wstring s) { ... }
 
-// 外部 C 声明（无函数体，分号结尾）
+// 外部 C 函数声明（无函数体，分号结尾）
 @extern w32 printf(wstring fmt, ...);
 @extern wptr malloc(uw32 size);
+
+// 外部 C 变量声明（裸 extern，分号结尾）
+extern w32 _argc;
+extern wstring _argv;
+
+// C 风格指针参数（type* name）
+@extern wptr w_img_load(wstring path, w32* out_w, w32* out_h, w32* out_ch);
 
 // 前向声明（仅原型）
 w32 compute(w32 n);
 ```
 
 **没有**函数重载、没有默认参数、没有命名参数。变参仅 `@extern` 包装 C 变参。
+参数名允许为关键字（如 `stack`、`sleep`），表达式中按变量名解析。
+
+### static 局部变量
+
+```w
+fn counter() -> w32 {
+    static w32 seed = 0x12345678;   // 函数内 static，仅初始化一次
+    seed = seed + 1;
+    return seed;
+}
+```
 
 ---
 
@@ -774,16 +818,59 @@ kernel/compiler/
 - `isCompatible` 放宽：`u8` 与 `wptr`/`wstring` 兼容（u8 数组作为字符串缓冲）
 - 已验证：自举编译器 `parser.w` 现在可完整编译通过（C 后端输出 parser.c）
 
-**parser.w 拆分**（`src_w/frontend/`，本轮拆分完成）：
-- `lexer.w`（167 行）：独立 lexer 模块（tokenize、数字/字符串/字符字面量扫描、@属性扫描）
-- `emit.w`（52 行）：字节发射原语（pbin/p16/p64/cput/cputS/cputNum/cputStrLit）
-- `codegen_c.w`（240 行）：AST → C 文本代码生成（ctype/cop/genNative 等）
-- `backend_elf.w`（101 行）：Linux x86-64 无头 ELF 原生后端
-- `backend_pe.w`（1559 行）：Windows x86-64 PE 原生后端
-- `module_merge.w`（353 行）：import 文本级合并（模块 + main → 单一源码）
-- `parser.w`（740 行）：主解析器（全局池 + AST 节点池 + parser 基础 + 表达式 + 语句 + 顶层/函数）
-- import 合并机制工作正常：多文件编译为单一 Module，全局池变量共享
-- 原 3118 行单文件 → 7 个模块，全部编译通过，零回归
+**parser.w 拆分（拆分计划，当前检出未落地）**：
+- 当前检出实况：`src_w/frontend/` 只有 `parser.w` 一个文件，实测 **3118 行单文件**（lexer + parser + 原生 codegen + C codegen + ELF/PE 后端 + flat/WOSA 写出全部合于一身）
+- 拟按以下边界拆分（尚未执行）：
+  - `lexer.w`：独立 lexer 模块（tokenize、数字/字符串/字符字面量扫描、@属性扫描）
+  - `emit.w`：字节发射原语（pbin/p16/p64/cput/cputS/cputNum/cputStrLit）
+  - `codegen_c.w`：AST → C 文本代码生成（ctype/cop/genNative 等）
+  - `backend_elf.w`：Linux x86-64 无头 ELF 原生后端
+  - `backend_pe.w`：Windows x86-64 PE 原生后端
+  - `module_merge.w`：import 文本级合并（模块 + main → 单一源码）
+  - `parser.w`：主解析器（全局池 + AST 节点池 + parser 基础 + 表达式 + 语句 + 顶层/函数）
+- import 文本级合并机制已在种子编译器路径验证可用，拆分落地时可直接复用
+
+### 内核项目全链路打通（本轮新增）
+
+目标：让编译器一次性完整编译 WOS 内核、wit、wdb 三大内核项目，无语法/类型错误。
+
+**前端语法识别补全**（`frontend/lexer.cpp` + `frontend/parser.cpp`）：
+- 三元运算符 `cond ? then : else`：`lexer` 新增 `?`/`:` token 复用，`parser` 在 `parseTernary` 层接入优先级爬升
+- 字符字面量 `'c'`：`lexer` 单引号扫描，支持 `\n \t \r \\ \'` 转义
+- C 风格类型别名：`void/int/uint/bool/char/byte` 注册为 W 类型别名
+- 多维数组声明 `[N][M]`：`parseVarDecl` 循环读取所有维度，行优先存储
+- 空数组推断 `arr[]`：结合初始化列表元素个数推断大小（`__infer__` 占位符）
+- 数组初始化列表 `{1,2,3}`：新增 `ExprKind::ArrayInit` 节点，C 后端逐元素赋值
+- 表达式数组大小 `[128 * 16]`：内置 `evalConstExpr` 编译期常量求值（加减乘除/移位/位运算）
+- C 风格指针声明 `type* name`：参数/返回值/变量声明中识别 `*`，置 `TypeKind::Ptr`
+- C 风格 cast `(type)expr`：`LParen` 分支识别括号内类型，生成显式转换
+- static 局部变量：跳过 `static` 前缀按普通变量处理
+- 裸 extern 变量声明：`extern w32 _argc;` 全局变量声明（非函数）
+- 未知 `@属性` 跳过：`@interrupt`/`@noReturn` 等自动跳过不报错
+- 参数名允许为关键字：`w64 stack` 等，表达式中按变量名 fallback 解析
+
+**类型系统放宽**（`frontend/typecheck.cpp`）：
+- 指针算术放宽：`Ptr` 与整数之间的加减运算不再报错（内核 mmu/页表操作必需）
+- 整数 0 → 指针/字符串兼容（null 赋值）
+- `wstring` ↔ `wptr` 互相兼容
+- `u8` 与指针/字符串兼容（u8 数组作字符串缓冲）
+
+**C 后端 codegen**（`backend/c/codegen.cpp`）：
+- `ArrayInit` 表达式逐元素生成栈上赋值
+- `__infer__` 数组大小从初始化列表元素个数推断
+- 全局变量用 `static` 输出到文件作用域（避免栈溢出）
+- 栈帧大小自动计算（不再硬编码 4096）
+
+**验证结果**（C 后端 `-target c`）：
+
+| 项目 | 产物 | 状态 |
+|------|------|------|
+| WOS 内核 `kstart.w` | kstart.c（548KB） | ✅ |
+| 用户态 `init/shell/wnet/wcfg/wlog.w` | 各自 .c | ✅ |
+| wit（Git 客户端）`main.w` | main.c | ✅ |
+| wdb（调试器）`main.w` | main.c | ✅ |
+| 编译器自举 `parser.w` | parser.c | ✅ |
+| 标准库 21 个 .w | 全部 .c | ✅ |
 
 ---
 
@@ -803,8 +890,8 @@ kernel/compiler/
 
 | 模块 | 路径 | 说明 |
 |------|------|------|
-| **wdb** | `src/kernel/wdb/` | W 语言调试器（CDB 实现），5 个 .w（main/breakpoint/disasm/regs/mem），Windows 10+ Win32 Debug API，状态：**骨架** |
-| **wit** | `src/kernel/wit/` | 版本控制系统（"wit is git"递归缩写），6 个 .w（main/repo/object/index/commit/branch），对象格式 SHA1 兼容 git，状态：**骨架** |
+| **wdb** | `src/kernel/wdb/` | W 语言调试器（CDB 对标），10 个 .w（main/debugger/breakpoint/disasm/regs/mem/stack/symbol/expr/flags）+ `shim/` 双平台 C shim（`debug_shim_win.c` / `debug_shim_linux.c`），平台差异下沉 shim |
+| **wit** | `src/kernel/wit/` | 版本控制系统（"wit is git"递归缩写），11 个 .w（main/repo/object/index/commit/branch/traverse/http/gitproto/packfile/sha1），对象格式 SHA1 兼容 git |
 
 `src/kernel/README.md` 项目集：compiler ~25% / os 开发中 / wdb 骨架 / wit 骨架。
 

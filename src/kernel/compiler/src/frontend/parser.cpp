@@ -33,6 +33,29 @@ void Parser::fail(const std::string& msg, const Token& t) {
     }
 }
 
+static long long evalConstExpr(const Expr* e) {
+    if (!e) return 0;
+    if (e->kind == ExprKind::IntLit) return (long long)e->ival;
+    if (e->kind == ExprKind::Bin) {
+        long long l = evalConstExpr(e->lhs.get());
+        long long r = evalConstExpr(e->rhs.get());
+        switch (e->op) {
+            case Tok::Plus: return l + r;
+            case Tok::Minus: return l - r;
+            case Tok::Star2: return l * r;
+            case Tok::Slash: return r != 0 ? l / r : 0;
+            case Tok::Percent: return r != 0 ? l % r : 0;
+            case Tok::Shl: return l << r;
+            case Tok::Shr: return l >> r;
+            case Tok::Amp: return l & r;
+            case Tok::BitOr: return l | r;
+            case Tok::BitXor: return l ^ r;
+            default: return 0;
+        }
+    }
+    return 0;
+}
+
 bool Parser::isTypeToken(const Token& t) const {
     Type dummy;
     return t.kind == Tok::Ident && (parseTypeName(t.text, dummy) || objTypes_.count(t.text) || genericParams_.count(t.text));
@@ -54,7 +77,11 @@ Type Parser::parseType() {
 
 void Parser::parseImport(Module& m) {
     consume(Tok::KImport, "import");
-    if (!atIdent()) { fail("expected module name after import", cur()); }
+    // 模块名允许是关键字（如 import stack; 中 stack 是关键字）
+    if (cur().kind == Tok::End || cur().kind == Tok::Semicolon) {
+        fail("expected module name after import", cur());
+        return;
+    }
     ImportDecl d;
     d.module = cur().text;
     m.imports.push_back(std::move(d));
@@ -77,13 +104,21 @@ Module Parser::parse() {
         bool isExport = false, isExtern = false;
         if (at(Tok::KAtExport)) { isExport = true; consume(Tok::KAtExport, "@export"); }
         else if (at(Tok::KAtExtern)) { isExtern = true; consume(Tok::KAtExtern, "@extern"); }
+        else if (at(Tok::At)) { pos_++; continue; } // 跳过未知 @属性（如 @interrupt）
+        else if (cur().kind == Tok::Ident && cur().text == "extern" && peek(1).kind != Tok::LParen) {
+            // 裸 extern 全局变量声明：extern w32 _argc;
+            pos_++;
+            StmtPtr g = parseVarDecl();
+            m.globalInit.push_back(std::move(g));
+            continue;
+        }
 
         if (at(Tok::KObj)) { parseObj(m); continue; }
 
         if (at(Tok::KFn) || isTypeToken(cur())) {
-            // 区分函数与全局变量/数组：返回类型后跟 Ident 且再后是 '(' 才算函数
+            // 区分函数与全局变量/数组：返回类型后跟 名称(关键字也允许，如 sleep/stack) 且再后是 '(' 才算函数
             bool isFn = at(Tok::KFn) ||
-                        (peek(1).kind == Tok::Ident && peek(2).kind == Tok::LParen);
+                        (peek(1).kind != Tok::End && peek(1).kind != Tok::Semicolon && peek(2).kind == Tok::LParen);
             if (isFn) {
                 FnDecl fn = parseFn(isExport, isExtern);
                 if (isExtern || isExport) {
@@ -168,7 +203,7 @@ FnDecl Parser::parseFn(bool isExport, bool isExtern) {
     bool rustStyle = at(Tok::KFn);
     if (rustStyle) {
         consume(Tok::KFn, "fn");
-        if (!atIdent()) { fail("expected function name", cur()); return fn; }
+        if (cur().kind == Tok::End || cur().kind == Tok::LParen) { fail("expected function name", cur()); return fn; }
         fn.name = cur().text;
         fn.line = cur().line;
         pos_++;
@@ -176,7 +211,12 @@ FnDecl Parser::parseFn(bool isExport, bool isExtern) {
     } else {
         fn.retType = parseType();
         fn.retDeclared = true;
-        if (!atIdent()) { fail("expected function name", cur()); }
+        // C 风格指针返回类型：type*
+        while (cur().kind == Tok::Star) {
+            fn.retType.kind = TypeKind::Ptr;
+            pos_++;
+        }
+        if (cur().kind == Tok::End || cur().kind == Tok::LParen) { fail("expected function name", cur()); }
         fn.name = cur().text;
         fn.line = cur().line;
         pos_++;
@@ -210,8 +250,17 @@ FnDecl Parser::parseFn(bool isExport, bool isExtern) {
             {
                 bool looksLikeType = isTypeToken(cur());
 
-                if (looksLikeType && peek(1).kind == Tok::Ident) {
+                if (looksLikeType) {
                     p.type = parseType();
+                    // C 风格指针参数：type* name
+                    while (cur().kind == Tok::Star) {
+                        p.type.kind = TypeKind::Ptr;
+                        pos_++;
+                    }
+                    // 参数名可以是标识符或关键字（如 stack/sleep 等）
+                    if (cur().kind == Tok::RParen || cur().kind == Tok::Comma) {
+                        fail("expected parameter name", cur()); break;
+                    }
                     p.name = cur().text;
                     pos_++;
                 } else if (atIdent() && peek(1).kind == Tok::Colon) {
@@ -267,6 +316,12 @@ StmtPtr Parser::parseStatement() {
     // gc collect; / gc pin x; / gc unpin x;
     if (at(Tok::KGc) && (peek(1).kind == Tok::KCollect || peek(1).kind == Tok::KPin || peek(1).kind == Tok::KUnpin)) {
         return parseGcStmt();
+    }
+    // static 局部变量：static w32 x = 0;（跳过 static 前缀，按普通变量处理）
+    if (cur().kind == Tok::Ident && cur().text == "static"
+        && peek(1).kind == Tok::Ident && isTypeToken(peek(1))) {
+        pos_++; // 跳过 static
+        return parseVarDecl();
     }
     // C 风格变量声明：类型 名字 [= 值]; （w32 a = 6; wstring msg = "hi"; w32 arr[10]; Point p;）
     if (cur().kind == Tok::Ident && isTypeToken(cur())
@@ -343,14 +398,45 @@ StmtPtr Parser::parseVarDecl() {
     s->line = cur().line;
     s->letType = parseType();
     s->hasType = true;
+    // C 风格指针声明：type* name
+    while (cur().kind == Tok::Star) {
+        s->letType.kind = TypeKind::Ptr;
+        pos_++;
+    }
     if (!atIdent()) { fail("expected variable name", cur()); return s; }
     s->letName = cur().text;
     pos_++;
-    // 数组声明：类型 名字 [N]
-    if (tryConsume(Tok::LBracket)) {
-        if (cur().kind != Tok::Number) { fail("expected array size", cur()); return s; }
-        s->arraySize = (int)cur().ival;
-        pos_++;
+    // 数组声明：类型 名字 [N] [M] ...（支持多维数组，大小可为数字、标识符、表达式，[] 表示从初始化器推断）
+    while (tryConsume(Tok::LBracket)) {
+        if (cur().kind == Tok::RBracket) {
+            // 空数组大小：从初始化器推断（如 w8 digits[] = {...}）
+            s->arraySizes.push_back(0);
+            s->arraySizeNames.push_back("__infer__");
+        } else if (cur().kind == Tok::Number && peek(1).kind == Tok::RBracket) {
+            int sz = (int)cur().ival;
+            s->arraySizes.push_back(sz);
+            s->arraySizeNames.push_back("");
+            if (s->arraySize == 0) s->arraySize = sz;
+            pos_++;
+        } else if (cur().kind == Tok::Ident && peek(1).kind == Tok::RBracket) {
+            s->arraySizes.push_back(0);
+            s->arraySizeNames.push_back(cur().text);
+            if (s->arraySize == 0) s->arraySize = 1;
+            pos_++;
+        } else {
+            // 表达式形式的数组大小（如 128 * 16），解析并求值
+            auto expr = parseExpr();
+            if (cur().kind != Tok::RBracket) {
+                fail("expected ']'", cur());
+                return s;
+            }
+            long long sz = evalConstExpr(expr.get());
+            s->arraySizes.push_back((int)sz);
+            s->arraySizeNames.push_back("");
+            if (s->arraySize == 0) s->arraySize = (int)sz;
+            pos_++; // consume ']'
+            continue;
+        }
         consume(Tok::RBracket, "]");
     }
     // 可选初始值
@@ -448,7 +534,7 @@ StmtPtr Parser::parseOut() {
 ExprPtr Parser::parseExpr() { return parseAssign(); }
 
 ExprPtr Parser::parseAssign() {
-    ExprPtr left = parseOr();
+    ExprPtr left = parseTernary();
     if (at(Tok::Eq)) {
         pos_++;
         ExprPtr right = parseAssign();
@@ -461,6 +547,24 @@ ExprPtr Parser::parseAssign() {
         return e;
     }
     return left;
+}
+
+ExprPtr Parser::parseTernary() {
+    ExprPtr cond = parseOr();
+    if (at(Tok::Question)) {
+        pos_++;
+        ExprPtr thenE = parseExpr();
+        consume(Tok::Colon, ":");
+        ExprPtr elseE = parseTernary();
+        auto e = std::make_unique<Expr>();
+        e->kind = ExprKind::Ternary;
+        e->line = cond->line;
+        e->ternCond = std::move(cond);
+        e->ternThen = std::move(thenE);
+        e->ternElse = std::move(elseE);
+        return e;
+    }
+    return cond;
 }
 
 ExprPtr Parser::parseOr() {
@@ -597,7 +701,7 @@ ExprPtr Parser::parseMultiplicative() {
 }
 
 ExprPtr Parser::parseUnary() {
-    if (at(Tok::Minus) || at(Tok::Not) || at(Tok::BitNot) || at(Tok::Amp)) {
+    if (at(Tok::Minus) || at(Tok::Not) || at(Tok::BitNot) || at(Tok::Amp) || at(Tok::Star)) {
         Tok op = cur().kind; pos_++;
         auto operand = parseUnary();
         auto e = std::make_unique<Expr>();
@@ -729,8 +833,37 @@ ExprPtr Parser::parsePrimary() {
     }
     if (t.kind == Tok::LParen) {
         pos_++;
+        // C 风格 cast：(type)expr
+        Type castT;
+        if (cur().kind == Tok::Ident && parseTypeName(cur().text, castT) && peek(1).kind == Tok::RParen) {
+            pos_++; // type
+            consume(Tok::RParen, ")");
+            auto e = std::make_unique<Expr>();
+            e->kind = ExprKind::Cast;
+            e->line = t.line;
+            e->castType = castT;
+            e->castSrc = parseExpr();
+            e->type = castT;
+            return e;
+        }
         ExprPtr e = parseExpr();
         consume(Tok::RParen, ")");
+        return e;
+    }
+    if (t.kind == Tok::LBrace) {
+        // 数组初始化列表 {elem1, elem2, ...}
+        pos_++;
+        auto e = std::make_unique<Expr>();
+        e->kind = ExprKind::ArrayInit;
+        e->line = t.line;
+        if (!at(Tok::RBrace)) {
+            e->args.push_back(parseExpr());
+            while (tryConsume(Tok::Comma)) {
+                if (at(Tok::RBrace)) break;
+                e->args.push_back(parseExpr());
+            }
+        }
+        consume(Tok::RBrace, "}");
         return e;
     }
     // gc new Type  （primary 级）
@@ -744,6 +877,14 @@ ExprPtr Parser::parsePrimary() {
         if (peek(1).kind == Tok::KNew) {
             return parseStackNew();
         }
+        // 否则 stack 作为变量名使用
+        auto e = std::make_unique<Expr>();
+        e->kind = ExprKind::Var;
+        e->line = t.line;
+        e->name = t.text;
+        e->type = Type{};
+        pos_++;
+        return e;
     }
     // chan(elemSize, cap)  —— chan 在这里若不是关键字保留（而是 chan 关键字），检查一下
     if (t.kind == Tok::KChan) {

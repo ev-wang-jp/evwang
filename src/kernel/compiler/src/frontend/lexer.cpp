@@ -18,6 +18,11 @@ bool parseTypeName(const std::string& text, Type& out) {
     if (text == "wstring") { out.kind = TypeKind::Str; return true; }
     if (text == "wptr") { out.kind = TypeKind::Ptr; return true; }
     if (text == "wvoid") { out.kind = TypeKind::Void; return true; }
+    if (text == "void")  { out.kind = TypeKind::Void; return true; }
+    if (text == "int")   { out.kind = TypeKind::W32; return true; }
+    if (text == "uint")  { out.kind = TypeKind::U32; return true; }
+    if (text == "char")  { out.kind = TypeKind::W8; return true; }
+    if (text == "byte")  { out.kind = TypeKind::U8; return true; }
     return false;
 }
 
@@ -114,7 +119,6 @@ Token Lexer::lexIdent() {
     else if (t.text == "return") t.kind = Tok::KReturn;
     else if (t.text == "break") t.kind = Tok::KBreak;
     else if (t.text == "continue") t.kind = Tok::KContinue;
-    else if (t.text == "out")   t.kind = Tok::KOut;
     else if (t.text == "struct") t.kind = Tok::KStruct;
     else if (t.text == "obj")    t.kind = Tok::KObj;
     else if (t.text == "throw")  t.kind = Tok::KThrow;
@@ -177,6 +181,30 @@ std::vector<Token> Lexer::tokenize() {
         int line = line_, col = col_;
         if ((c >= '0' && c <= '9')) { out.push_back(lexNumber()); continue; }
         if (c == '"') { out.push_back(lexString()); continue; }
+        if (c == '\'') {
+            advance();
+            int ch = 0;
+            if (peek() == '\\') {
+                advance();
+                char e = advance();
+                switch (e) {
+                    case 'n': ch = '\n'; break;
+                    case 't': ch = '\t'; break;
+                    case 'r': ch = '\r'; break;
+                    case '0': ch = '\0'; break;
+                    case '\\': ch = '\\'; break;
+                    case '\'': ch = '\''; break;
+                    default: ch = (unsigned char)e; break;
+                }
+            } else {
+                ch = (unsigned char)advance();
+            }
+            if (!eof() && peek() == '\'') advance();
+            Token t = makeTok(Tok::Number, line, col);
+            t.ival = (unsigned long long)ch;
+            t.text = std::to_string(ch);
+            out.push_back(t); continue;
+        }
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
             Token t = lexIdent();
             if (t.text == "@export") { t.kind = Tok::KAtExport; }
@@ -190,7 +218,7 @@ std::vector<Token> Lexer::tokenize() {
             size_t start = pos_;
             while (!eof()) {
                 char cc = peek();
-                if ((cc >= 'a' && cc <= 'z') || cc == '_' || (cc >= '0' && cc <= '9')) advance();
+                if ((cc >= 'a' && cc <= 'z') || (cc >= 'A' && cc <= 'Z') || cc == '_' || (cc >= '0' && cc <= '9')) advance();
                 else break;
             }
             t.text = "@" + src_.substr(start, pos_ - start);
@@ -211,6 +239,7 @@ std::vector<Token> Lexer::tokenize() {
             case ',': t.kind = Tok::Comma; break;
             case ';': t.kind = Tok::Semicolon; break;
             case ':': t.kind = Tok::Colon; break;
+            case '?': t.kind = Tok::Question; break;
             case '.': t.kind = Tok::Dot; break;
             case '*': t.kind = Tok::Star; break;
             case '+': t.kind = Tok::Plus; break;

@@ -16,11 +16,17 @@ namespace wlang {
 static std::string cFnName(const std::string& name) {
     std::string out = name;
     for (char& c : out) if (c == '@') c = '_';
+    // 内置函数映射
+    if (out == "println") return "puts";
+    if (out == "print") return "fputs";
     return out;
 }
 
 static const char* kRuntimeEmbedded = R"(
 /* === begin embedded runtime === */
+#ifdef _MSC_VER
+#define __thread __declspec(thread)
+#endif
 /* gc_runtime.h */
 #ifndef W_GC_RUNTIME_H
 #define W_GC_RUNTIME_H
@@ -509,16 +515,69 @@ static std::string cType(const Type& t);
 
 static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::string, LocalInfo>>& scopes);
 
+static int c_localOff = 0;
+static int c_maxFrameOff = 0;
+static Module* c_module = nullptr;
+static bool c_safeMode = false;
+static std::set<std::string> c_globalVarSet;
+static std::unordered_map<std::string, long long> c_constValues;
+
+static int cFieldOffset(const std::string& objName, const std::string& fieldName) {
+    if (!c_module) return 0;
+    for (auto& obj : c_module->objs) {
+        if (obj.name == objName) {
+            int off = 0;
+            for (auto& f : obj.fields) {
+                if (f.name == fieldName) return off;
+                off += f.type.size();
+            }
+        }
+    }
+    return 0;
+}
+
+static int cStructSize(const std::string& objName) {
+    if (!c_module) return 8;
+    for (auto& obj : c_module->objs) {
+        if (obj.name == objName) {
+            int sz = 0;
+            for (auto& f : obj.fields) sz += f.type.size();
+            return sz < 8 ? 8 : sz;
+        }
+    }
+    return 8;
+}
+
+static Type cFieldType(const std::string& objName, const std::string& fieldName) {
+    if (c_module) {
+        for (auto& obj : c_module->objs) {
+            if (obj.name == objName) {
+                for (auto& f : obj.fields) {
+                    if (f.name == fieldName) return f.type;
+                }
+            }
+        }
+    }
+    return Type{TypeKind::W64};
+}
+
+
+
 static std::string cMemExpr(const std::string& name,
                             const std::vector<std::unordered_map<std::string, LocalInfo>>& scopes) {
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
         auto f = it->find(name);
         if (f != it->end()) {
+            const LocalInfo& li = f->second;
             char buf[64];
-            sprintf(buf, "%d", f->second.offset);
+            sprintf(buf, "%d", li.offset);
+            if (li.isArray) {
+                return "(__frame + " + std::string(buf) + ")";
+            }
             return "*(int64_t*)(__frame + " + std::string(buf) + ")";
         }
     }
+    if (c_globalVarSet.count(name)) return name;
     return "w_undefined_ref(\"" + name + "\")";
 }
 
@@ -555,13 +614,21 @@ static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::stri
                 }
                 return "0";
             }
+            if (e->unop == Tok::Star) {
+                return "(*(int64_t*)(" + cExpr(e->operand.get(), scopes) + "))";
+            }
             return cExpr(e->operand.get(), scopes);
         }
         case ExprKind::Assign: {
+            std::string lhs;
             if (e->target && e->target->kind == ExprKind::Var) {
-                return cMemExpr(e->target->name, scopes) + " = " + cExpr(e->rhs.get(), scopes);
+                lhs = cMemExpr(e->target->name, scopes);
+            } else if (e->target) {
+                lhs = cExpr(e->target.get(), scopes);
+            } else {
+                lhs = "0";
             }
-            return cExpr(e->rhs.get(), scopes);
+            return lhs + " = " + cExpr(e->rhs.get(), scopes);
         }
         case ExprKind::Cast: {
             std::string st = cExpr(e->castSrc.get(), scopes);
@@ -577,13 +644,11 @@ static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::stri
         }
 
         case ExprKind::GcNew: {
-            std::string args = std::to_string(e->allocType.size());
-            if (!e->allocArgs.empty()) {
-                // 构造参数：先分配再逐个拷贝
-                std::string a = "w_gc_alloc(" + args + ")";
-                return a;
+            int allocSize = e->allocType.size();
+            if (e->allocType.kind == TypeKind::Obj) {
+                allocSize = cStructSize(e->allocType.objName);
             }
-            return "w_gc_alloc(" + args + ")";
+            return "w_gc_alloc(" + std::to_string(allocSize) + ")";
         }
 
         case ExprKind::StackNew:
@@ -609,6 +674,66 @@ static std::string cExpr(Expr* e, const std::vector<std::unordered_map<std::stri
             }
             return "w_go((void(*)(void*))" + fn + ", NULL, 0)";
         }
+        case ExprKind::ArrayInit: {
+            std::string out = "{";
+            for (size_t i = 0; i < e->args.size(); i++) {
+                if (i) out += ", ";
+                out += cExpr(e->args[i].get(), scopes);
+            }
+            out += "}";
+            return out;
+        }
+
+        case ExprKind::Index: {
+            std::string base = cExpr(e->base.get(), scopes);
+            std::string idx = cExpr(e->index.get(), scopes);
+            bool isStackArray = false;
+            bool isArgv = false;
+            if (e->base && e->base->kind == ExprKind::Var) {
+                for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+                    auto f = it->find(e->base->name);
+                    if (f != it->end() && f->second.isArray) {
+                        isStackArray = true;
+                        break;
+                    }
+                }
+                if (e->base->name == "argv") isArgv = true;
+            }
+            int elemSize = isStackArray ? 8 : (isArgv ? 8 : e->type.size());
+            return "(*(int64_t*)((char*)" + base + " + (long)" + idx + " * " + std::to_string(elemSize) + "))";
+        }
+
+        case ExprKind::Star: {
+            std::string operand = cExpr(e->operand.get(), scopes);
+            if (c_safeMode) {
+                return "(w_null_check((void*)" + operand + ", __FILE__, __LINE__), *(int64_t*)" + operand + ")";
+            }
+            return "(*(int64_t*)" + operand + ")";
+        }
+
+        case ExprKind::Ternary: {
+            std::string cond = cExpr(e->ternCond.get(), scopes);
+            std::string thenE = cExpr(e->ternThen.get(), scopes);
+            std::string elseE = cExpr(e->ternElse.get(), scopes);
+            return "(" + cond + " ? " + thenE + " : " + elseE + ")";
+        }
+
+        case ExprKind::Member: {
+            std::string obj = cExpr(e->object.get(), scopes);
+            std::string objName = e->object->type.objName;
+            int off = cFieldOffset(objName, e->member);
+            Type ft = cFieldType(objName, e->member);
+            return "(*(" + cType(ft) + "*)((char*)" + obj + " + " + std::to_string(off) + "))";
+        }
+
+        case ExprKind::MethodCall: {
+            std::string obj = cExpr(e->object.get(), scopes);
+            std::string args = obj;
+            for (size_t i = 0; i < e->args.size(); i++) {
+                args += ", " + cExpr(e->args[i].get(), scopes);
+            }
+            return e->member + "(" + args + ")";
+        }
 
         default: return "0";
     }
@@ -629,11 +754,16 @@ static std::string cMemOff(const std::string& name,
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
         auto f = it->find(name);
         if (f != it->end()) {
+            const LocalInfo& li = f->second;
             char buf[64];
-            sprintf(buf, "%d", f->second.offset);
-            return std::string("*(int64_t*)(__frame + ") + buf + ")";
+            sprintf(buf, "%d", li.offset);
+            if (li.isArray) {
+                return "(__frame + " + std::string(buf) + ")";
+            }
+            return "*(int64_t*)(__frame + " + std::string(buf) + ")";
         }
     }
+    if (c_globalVarSet.count(name)) return name;
     return "0";
 }
 
@@ -651,10 +781,50 @@ static std::string cStmt(Stmt* s, std::vector<std::unordered_map<std::string, Lo
             if (s->expr) out += cExpr(s->expr.get(), scopes) + ";\n";
             break;
         case StmtKind::LetStmt: {
-            LocalInfo info; info.offset = 0;
+            LocalInfo info;
+            int totalElems = 1;
+            for (size_t i = 0; i < s->arraySizes.size(); i++) {
+                int sz = s->arraySizes[i];
+                if (sz == 0 && !s->arraySizeNames[i].empty()) {
+                    if (s->arraySizeNames[i] == "__infer__") {
+                        // 从初始化列表推断大小
+                        if (s->init && s->init->kind == ExprKind::ArrayInit) {
+                            sz = (int)s->init->args.size();
+                        } else {
+                            sz = 1;
+                        }
+                    } else if (c_constValues.count(s->arraySizeNames[i])) {
+                        sz = (int)c_constValues[s->arraySizeNames[i]];
+                    }
+                }
+                totalElems *= sz;
+            }
+            info.isArray = (totalElems > 1);
+            info.elemCount = totalElems;
+            info.type = s->letType;
+            info.offset = c_localOff * 8;
+            info.arrayDims = s->arraySizes;
+            c_localOff += (info.isArray ? info.elemCount : 1);
+            if (c_localOff > c_maxFrameOff) c_maxFrameOff = c_localOff;
             scopes.back()[s->letName] = info;
-            if (s->init) out += cMemOff(s->letName, scopes) + " = " + cExpr(s->init.get(), scopes) + ";\n";
-            else out += cMemOff(s->letName, scopes) + " = 0;\n";
+            if (info.isArray) {
+                if (s->init && s->init->kind == ExprKind::ArrayInit) {
+                    // 用初始化列表填充数组
+                    for (size_t i = 0; i < s->init->args.size(); i++) {
+                        char buf[64];
+                        sprintf(buf, "%lld", (long long)(info.offset + (int)i * 8));
+                        out += "    *(__frame + " + std::string(buf) + ") = " + cExpr(s->init->args[i].get(), scopes) + ";\n";
+                    }
+                } else {
+                    char buf[64];
+                    sprintf(buf, "%d", info.offset);
+                    out += "    memset((char*)(__frame + " + std::string(buf) + "), 0, " + std::to_string(info.elemCount * 8) + ");\n";
+                }
+            } else if (s->init) {
+                out += "    " + cMemOff(s->letName, scopes) + " = " + cExpr(s->init.get(), scopes) + ";\n";
+            } else {
+                out += "    " + cMemOff(s->letName, scopes) + " = 0;\n";
+            }
             break;
         }
         case StmtKind::ReturnStmt: {
@@ -812,7 +982,10 @@ static std::string cStmt(Stmt* s, std::vector<std::unordered_map<std::string, Lo
     return out;
 }
 
-std::string genC(Module& m, std::string& err) {
+std::string genC(Module& m, std::string& err, bool safeMode) {
+    c_module = &m;
+    c_safeMode = safeMode;
+    c_maxFrameOff = 0;
     std::ostringstream o;
     o << "/* auto-generated by wlang compiler (C backend) */\n";
     o << "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n#include <setjmp.h>\n#include <inttypes.h>\n\n";
@@ -840,6 +1013,38 @@ std::string genC(Module& m, std::string& err) {
     }
     o << "\n";
 
+    // 生成全局变量
+    c_globalVarSet.clear();
+    c_constValues.clear();
+    // 第一遍：收集全局常量值（用于解析数组大小中的标识符）
+    for (auto& g : m.globalInit) {
+        if (g->kind != StmtKind::LetStmt) continue;
+        if (g->init && g->init->kind == ExprKind::IntLit) {
+            c_constValues[g->letName] = g->init->ival;
+        }
+    }
+    for (auto& g : m.globalInit) {
+        if (g->kind != StmtKind::LetStmt) continue;
+        c_globalVarSet.insert(g->letName);
+        if (!g->arraySizes.empty()) {
+            // 全局数组（大小可为标识符，需解析）
+            o << "static " << cType(g->letType) << " " << g->letName;
+            for (size_t i = 0; i < g->arraySizes.size(); i++) {
+                if (!g->arraySizeNames[i].empty() && c_constValues.count(g->arraySizeNames[i])) {
+                    o << "[" << c_constValues[g->arraySizeNames[i]] << "]";
+                } else {
+                    o << "[" << g->arraySizes[i] << "]";
+                }
+            }
+            o << ";\n";
+        } else if (g->init) {
+            o << "static " << cType(g->letType) << " " << g->letName << " = " << cExpr(g->init.get(), {}) << ";\n";
+        } else {
+            o << "static " << cType(g->letType) << " " << g->letName << ";\n";
+        }
+    }
+    if (!m.globalInit.empty()) o << "\n";
+
     int globalFrame = 4096;
     for (auto& fn : m.funcs) {
         if (fn.isExtern) continue;
@@ -847,8 +1052,15 @@ std::string genC(Module& m, std::string& err) {
         // 其函数体在 monomorphize 后已被具体化版本取代且无人调用，跳过其 C 输出，
         // 避免生成引用未定义类型 T 的非法 C 代码。
         if (!fn.typeParams.empty()) continue;
-        o << "static " << cType(fn.retType) << " " << cFnName(fn.name) << "(int64_t* __frame";
-        for (size_t i = 0; i < fn.params.size(); i++) o << ", " << cType(fn.params[i].type) << " " << fn.params[i].name;
+        std::string cname = cFnName(fn.name);
+        if (fn.name == "main") cname = "w_entry";
+        o << "static " << cType(fn.retType) << " " << cname << "(int64_t* __frame";
+        for (size_t i = 0; i < fn.params.size(); i++) {
+            std::string ptype = cType(fn.params[i].type);
+            // argv 特殊处理：W 中 wstring argv 实为 char**（字符串数组）
+            if (fn.params[i].name == "argv" && fn.params[i].type.kind == TypeKind::Str) ptype = "char**";
+            o << ", " << ptype << " " << fn.params[i].name;
+        }
         o << ") {\n";
         std::vector<std::unordered_map<std::string, LocalInfo>> scopes;
         scopes.emplace_back();
@@ -857,6 +1069,7 @@ std::string genC(Module& m, std::string& err) {
             LocalInfo info; info.offset = -(++frameOff) * 8; info.isParam = true;
             scopes.back()[fn.params[i].name] = info;
         }
+        c_localOff = 0;
         if (fn.body) {
             for (auto& st : fn.body->body) o << "    " << cStmt(st.get(), scopes);
         }
@@ -868,10 +1081,12 @@ std::string genC(Module& m, std::string& err) {
         if (fn.name == "main" && !fn.isExtern) { hasMain = true; break; }
     }
     if (hasMain) {
+        int frameSize = c_maxFrameOff + 64;
+        if (frameSize < 256) frameSize = 256;
         o << "int main(int argc, char** argv) {\n";
-        o << "    int64_t __frame[" << globalFrame << "];\n";
+        o << "    int64_t __frame[" << frameSize << "];\n";
         o << "    memset(__frame, 0, sizeof(__frame));\n";
-        o << "    return (int)(main(__frame, (int64_t)argc, (int64_t)(intptr_t)argv));\n";
+        o << "    return (int)(w_entry(__frame, argc, argv));\n";
         o << "}\n";
     }
 

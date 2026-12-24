@@ -58,6 +58,7 @@ private:
     // 表达式（优先级爬升）
     ExprPtr parseExpr();
     ExprPtr parseAssign();
+    ExprPtr parseTernary();
     ExprPtr parseOr();
     ExprPtr parseAnd();
     ExprPtr parseBitOr();

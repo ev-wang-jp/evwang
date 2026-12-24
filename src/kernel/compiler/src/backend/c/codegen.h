@@ -4,6 +4,6 @@
 
 namespace wlang {
 
-std::string genC(Module& m, std::string& err);
+std::string genC(Module& m, std::string& err, bool safeMode);
 
 } // namespace wlang
