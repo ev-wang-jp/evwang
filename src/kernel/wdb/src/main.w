@@ -54,6 +54,10 @@ w64 quit();
 w8 last_line[256];
 w64 has_last = 0;
 
+// ---- 目标可执行路径（启动时记录，供 .reload 重新加载符号用）----
+w8 g_target_exe[512];
+w64 g_has_target = 0;
+
 // ---- 工具：取第 n 个空格分隔的参数 ----
 // line 已被 split 处理过，parts 指向各 token。
 wstring parts_buf[16];
@@ -63,8 +67,34 @@ wstring parts_buf[16];
 // bp <expr>
 w64 cmd_bp(wstring arg) {
     if (arg[0] == 0) { println("usage: bp <expr>"); return -1; }
-    w64 addr = eval_expr(arg);
-    if (addr == -1) { println("wdb: cannot resolve expression"); return -1; }
+
+    // 纯十进制数字（无 0x / 字母）视为源码行号，查行号表
+    w64 is_line = 1;
+    w64 k = 0;
+    while (arg[k] != 0) {
+        if (arg[k] == 'x' || arg[k] == 'X') { is_line = 0; break; }
+        if (arg[k] < '0' || arg[k] > '9') { is_line = 0; break; }
+        k = k + 1;
+    }
+
+    w64 addr = 0;
+    if (is_line == 1) {
+        w32 srcline = parseInt(arg);
+        addr = line_to_va(srcline);
+        if (addr == -1) {
+            print("wdb: no code at source line ");
+            println(arg);
+            return -1;
+        }
+        print("wdb: breakpoint at source line ");
+        print(srcline);
+        print(" -> 0x");
+        println(addr);
+    } else {
+        addr = eval_expr(arg);
+        if (addr == -1) { println("wdb: cannot resolve expression"); return -1; }
+    }
+
     w64 idx = bp_set(addr);
     if (idx < 0) { println("wdb: breakpoint table full"); return -1; }
     print("wdb: breakpoint ");
@@ -399,12 +429,30 @@ w64 cmd_cls() {
     return 0;
 }
 
-// .reload  重新加载符号（框架：当前符号表手动注册，无自动解析）
+// .reload  重新加载目标的 .sym / .line 符号表
 w64 cmd_reload() {
-    println("wdb: symbol reload (auto PE/ELF parser not yet implemented)");
-    print("wdb: ");
-    print(sym_total());
-    println(" symbols currently loaded");
+    if (g_has_target == 0) {
+        println("wdb: no target loaded (usage: wdb <program.exe>)");
+        return -1;
+    }
+    sym_clear();
+    line_count = 0;
+
+    w8 sym_path[512];
+    w8 line_path[512];
+    strcpy(sym_path, g_target_exe);
+    strcat(sym_path, ".sym");
+    strcpy(line_path, g_target_exe);
+    strcat(line_path, ".line");
+
+    w64 nsym = sym_load_sym_file(sym_path);
+    w64 nline = sym_load_line_file(line_path);
+
+    print("wdb: reload complete: ");
+    print(nsym);
+    print(" symbols, ");
+    print(nline);
+    println(" line records");
     return 0;
 }
 
@@ -860,6 +908,28 @@ w32 main() {
         print("wdb: launching target: ");
         println(target);
         dbg_start(target);
+
+        // 记录目标路径，供 .reload 重新加载
+        strcpy(g_target_exe, target);
+        g_has_target = 1;
+
+        // 自动加载编译器 -g 产出的 .sym / .line（与 target 同路径，后缀拼接）
+        w8 sym_path[512];
+        w8 line_path[512];
+        strcpy(sym_path, target);
+        strcat(sym_path, ".sym");
+        strcpy(line_path, target);
+        strcat(line_path, ".line");
+
+        w64 nsym = sym_load_sym_file(sym_path);
+        print("wdb: loaded ");
+        print(nsym);
+        println(" function symbols");
+
+        w64 nline = sym_load_line_file(line_path);
+        print("wdb: loaded ");
+        print(nline);
+        println(" line records");
     } else {
         println("wdb: no target specified.");
         println("usage: wdb <program.exe>");

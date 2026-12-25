@@ -107,6 +107,12 @@ void McEmitter::resolveRelocs() {
             uint32_t instrVA = sec.va + r.offset;
             int64_t delta = (int64_t)targetVA - (int64_t)(instrVA + 4);
             uint32_t val = (uint32_t)delta + r.addend;
+            if (r.target.rfind(".Lstr", 0) == 0 || r.target.rfind(".Lfmt", 0) == 0 || r.target.rfind(".Largv", 0) == 0) {
+                fprintf(stderr, "[RELOC] PC32 '%s' instrVA=0x%X targetVA=0x%X delta=0x%X\n", r.target.c_str(), instrVA, targetVA, (uint32_t)delta);
+            }
+            if (r.target.find("w_plat") == std::string::npos && r.target.find("Create") == std::string::npos && r.target.find("Set") == std::string::npos && r.target.find("Wait") == std::string::npos && r.target.find("Leave") == std::string::npos && r.target.find("Enter") == std::string::npos && r.target.find("Initialize") == std::string::npos && r.target.find("Exit") == std::string::npos && r.target.find("Get") == std::string::npos && r.target.find("Write") == std::string::npos && r.target.rfind(".Lstr", 0) != 0 && r.target.rfind(".Lfmt", 0) != 0 && r.target.rfind(".Largv", 0) != 0) {
+                fprintf(stderr, "[RELOC-OTHER] PC32 '%s' instrVA=0x%X targetVA=0x%X delta=0x%X\n", r.target.c_str(), instrVA, targetVA, (uint32_t)delta);
+            }
             for (int i = 0; i < 4; i++) sec.bytes[r.offset + i] = (uint8_t)((val >> (i*8)) & 0xff);
         } else if ((McRelocKind)r.kind == R_X86_64_32) {
             uint32_t val = targetVA + (uint32_t)r.addend;
@@ -779,7 +785,7 @@ static std::string dllForCrtFunc(const std::string& name) {
 static std::string dllForWinFunc(const std::string& name) {
     static const std::pair<const char*, const char*> map[] = {
         {"ExitProcess","kernel32.dll"},{"GetStdHandle","kernel32.dll"},
-        {"WriteConsoleA","kernel32.dll"},{"WriteConsoleW","kernel32.dll"},
+        {"WriteConsoleA","wlangrt.dll"},{"WriteConsoleW","kernel32.dll"},
         {"ReadConsoleA","kernel32.dll"},{"CreateFileA","kernel32.dll"},
         {"CreateFileW","kernel32.dll"},{"ReadFile","kernel32.dll"},
         {"WriteFile","kernel32.dll"},{"CloseHandle","kernel32.dll"},
@@ -827,6 +833,15 @@ static std::string dllForWinFunc(const std::string& name) {
         {"TlsSetValue","kernel32.dll"},{"TlsFree","kernel32.dll"},
         {"Sleep","kernel32.dll"},
         {"ExitThread","kernel32.dll"},
+        {"dbg_create_process","wdbshim.dll"},
+        {"dbg_wait_event","wdbshim.dll"},
+        {"dbg_continue","wdbshim.dll"},
+        {"dbg_read_mem","wdbshim.dll"},
+        {"dbg_write_mem","wdbshim.dll"},
+        {"dbg_get_context","wdbshim.dll"},
+        {"dbg_set_context","wdbshim.dll"},
+        {"dbg_terminate","wdbshim.dll"},
+        {"dbg_close_handle","wdbshim.dll"},
     };
     for (auto& p : map) if (name == p.first) return p.second;
     return "";
@@ -970,7 +985,13 @@ bool writePE(const std::string& outPath,
         if (tmpCopy.externDll(kv.first).empty()) {
             std::string dll = dllForWinFunc(kv.first);
             if (dll.empty()) dll = dllForCrtFunc(kv.first);
-            if (dll.empty()) dll = "msvcrt.dll";
+            if (dll.empty()) {
+                const std::string& fn = kv.first;
+                if (fn.rfind("w_plat_", 0) == 0 || fn.rfind("w_zlib_", 0) == 0 || fn == "print" || fn == "WriteConsoleA")
+                    dll = "wlangrt.dll";
+                else
+                    dll = "msvcrt.dll";
+            }
             tmpCopy.setExtern(kv.first, dll);
             tmpCopy.addImport(kv.first, dll);
         }

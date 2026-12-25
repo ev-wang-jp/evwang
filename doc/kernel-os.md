@@ -600,3 +600,24 @@ WOS 内核与用户态应用由自举编译器 `wlang_bootstrap` 的 `-native` /
 3. **完整 SSA 中间表示**：CSE / 全局值编号需要 IR 支撑，当前仅常数折叠 + 死代码消除。
 4. **SMP trampoline 生成**：自举编译器需能生成 SIPI+INIT 唤醒从核的 16 位汇编 trampoline，
    当前仅 BSP 单核心运行。
+
+## 工业级完成度评估（2026-12 实测）
+
+**对标**：Linux 内核。**实测规模**：内核 7,448 行 + 用户态 1,691 行 ≈ 9,139 行。**完成度 ~18%**。
+
+**已具备（文档有具体 bug 修复记录，说明真跑过）**：
+- x86-64 长模式、四级页表、COW fork、ring3 用户态
+- ext2 文件系统（一级间接块）、TCP/IP 简化栈（ARP/IP/ICMP/UDP/TCP 状态机）
+- e1000 / IDE / AHCI 驱动、PS/2 键鼠、VESA 帧缓冲、窗口管理器 GUI
+- int 0x80 系统调用 0..57、5 个服务进程（init / shell / wnet / wcfg / wlog）
+- SMP trampoline（INIT+SIPI 唤醒从核，文档 §18.8 实证 trampoline 已落地物理地址 0x1000）
+
+**致命缺口**：
+- **调度器是协作式，非真抢占**（文档 `sched.w` 自述）：中断只减时间片，切换在 yield/idle 执行。Linux 是完全抢占式。
+- **SMP 是假对称**：AP 唤醒后进 idle hlt，没真正在多核上调度任务。
+- ext2 只一级间接块（单文件上限 268KB）；无二级/三级间接、无页缓存完整性、无 swap、无匿名分页。
+- TCP 无拥塞控制 / 重传健壮性 / 窗口缩放。
+- 无 panic 恢复、无文件权限模型。
+- 当前检出无 `output/kernel/os/kernel.bin` 产物，无法独立复核 VMware 引导。
+
+**对照工业级**：比 xv6（教学 OS）稍强（有 GUI + 网络 + SMP 唤醒），但离 Linux 的真抢占调度、完备虚拟内存、VFS 抽象、数百文件系统，是数量级差距。Linux ≈ 3500 万行，本项目 ≈ 9 千行。

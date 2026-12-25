@@ -92,6 +92,30 @@ src/
   diff/status/branch/checkout）已完成；clone 命令已分派、info/refs 握手已通，
   packfile 解析器已写出但尚未接入（delta 对象暂不解码），push/pull 待 clone 落地后开。
 
+- **kernel/wsql**：用 W 语言实现的 SQL 数据库引擎，对标 MySQL。源码在本检出 `src/kernel/wsql/`。
+  当前为骨架立项阶段（P0）：仅 REPL 占位 + 构建脚本，lexer/parser/storage/btree 全部 TODO。
+  目标分期 P1 词法语法 → P2 存储闭环 → P3 B+ 树索引 → P4 TCP 服务 → P5 优化器 → P6 事务。
+
+### 内核项目工业级完成度对照（2026-12 实测）
+
+> 代码规模为 `src/kernel/` 实测行数；完成度为对照工业级对标对象的主观评估。
+> **2026-12-25 MSVC 实测**：真实打通了工具链（cl.exe 19.44 + cmake 3.30.8），
+> 构建出 `wlang_bootstrap.exe`（110MB）和 C++ 种子编译器 `wlang_win.exe`（635KB）。
+> 但实测暴露：**wlang_bootstrap.exe 卡死不能编译任何 W 文件**；**种子编译器不产 .obj**，
+> wdb 的 C shim 链接流程跑不通。"写完没跑过"比功能缺失更致命。
+
+| 项目 | 对标 | 实测规模 | 编译产物 | 完成度 | 一句话定位 |
+|------|------|---------|---------|--------|-----------|
+| compiler (wlang) | GCC / LLVM | C++种子 10,923 + W自举 3,118 + stdlib 2,815 ≈ 1.69 万行 | 种子编译器 635KB 可用；bootstrap 110MB 卡死 | **~25%** | 种子编译器能编译 W 代码；但自举产物卡死、SSA IR 是死路径、不产 .obj |
+| os (WOS) | Linux 内核 | 内核 7,448 + 用户态 1,691 ≈ 9,139 行 | 未编译（依赖 bootstrap） | **~15%** | 比 xv6 强（有 GUI/网络/SMP 唤醒）；真抢占调度/SMP 对称/完备 VM 全缺；编译验证未跑 |
+| wdb | CDB / WinDbg / GDB | W 2,587 + C shim 527 ≈ 3,114 行 | W 代码编译通过；shim 链接不通 | **~20%** | CDB 命令表面齐全（.sym/.line 自动加载已加）；但 wdb.exe 完整产物未产出，从未跑过真实会话 |
+| wit | Git | 1,835 行 | 未编译 | **~12%** | 本地 git 闭环（SHA1+暂存+提交+历史）是真的；zlib 不解压 → 读不了真实 git 仓库 |
+| wsql | MySQL 8.0 | 50 行（REPL 占位） | 未编译 | **~0%** | 骨架立项，lexer/parser/storage/btree 全部 TODO |
+
+体感参照：GCC ≈ 1500 万行、Linux ≈ 3500 万行、Git ≈ 15 万行、GDB ≈ 100 万行、MySQL ≈ 300 万行。
+全部内核代码加起来 ≈ 3.1 万行，属"玩具/原型"量级，与工业级是数量级差距。
+**关键瓶颈**：wlang_bootstrap.exe 卡死（parser.w 深层 bug）、种子编译器不产 .obj（wdb shim 链接流程不通）。
+
 ## 构建与部署（script/）
 
 全部脚本平铺于 `script/`，每项目一个编译脚本，主服务另配一个安装脚本
@@ -111,7 +135,8 @@ output/
     ├── os/kernel.bin         WOS 内核映像
     ├── os/wosa.iso          WOS 可引导光盘映像（El Torito，纯 Python 生成）
     ├── wdb/wdb.exe           W 调试器
-    └── wit/wit.exe           W 版 git
+    ├── wit/wit.exe           W 版 git
+    └── wsql/wsql.exe         W SQL 引擎（骨架）
 ```
 
 | 脚本 | 用途 | 最终产物 |
@@ -134,6 +159,7 @@ output/
 | `kernel_os_build.ps1` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
 | `kernel_wdb_build.ps1` / `.sh` | W 调试器编译（Win/Linux） | `output/kernel/wdb/wdb(.exe)` |
 | `kernel_wit_build.ps1` | W 版 git 编译 | `output/kernel/wit/wit.exe` |
+| `kernel_wsql_build.ps1` | W SQL 引擎编译 | `output/kernel/wsql/wsql.exe` |
 | `config.example.conf` | 后端配置模板（安装时 sed 生成） | — |
 
 > `front_web_build.sh`（Vue3 管理端）对应的 `frontend/web` 源码不在本检出中，脚本保留以备独立仓库接入。
@@ -187,3 +213,4 @@ sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 | [kernel-os.md](kernel-os.md) | WOS 内核 | 模块分层 / 启动流程 / 兼容度 |
 | [kernel-wdb.md](kernel-wdb.md) | W 调试器 | 架构分层 / 40+ CDB 命令 / 跨平台抽象 / 编译器需求 |
 | [kernel-wit.md](kernel-wit.md) | wit 版本控制 | 命令 / 对象格式 / git 互操作 / 对 W 语言的需求 |
+| [kernel-wsql.md](kernel-wsql.md) | wsql SQL 引擎 | 对标 MySQL / 分层架构 / 受 W 约束的取舍 / 路线图 |

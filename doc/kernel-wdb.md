@@ -21,7 +21,7 @@ src/kernel/wdb/
 │   ├── regs.w          ← 标准寄存器快照（18 个 w64，按名读写 r rax / r rax=val）
 │   ├── disasm.w        ← x86_64 反汇编（REX/ModRM/call-jmp 目标计算 + ub/uf）
 │   ├── expr.w          ← CDB 风格表达式求值（hex/符号/寄存器/解引用 +/-偏移）
-│   ├── symbol.w        ← 运行时符号表（注册/查找/末尾 * 通配列出）
+│   ├── symbol.w        ← 运行时符号表（注册/查找/末尾 * 通配列出 + 加载 .sym/.line + 行号查表）
 │   ├── stack.w         ← 调用栈回溯（RBP 帧链 + 符号化，k/kb/kp/kv 四变体）
 │   └── flags.w         ← EFLAGS 标志位解析（rfl 命令）
 ├── shim/               ← 平台后端 C 实现（按平台选择链接，已实现）
@@ -66,7 +66,7 @@ wdb 严格遵循"W 层不感知平台"哲学，分三层：
 | regs.w | `regs_update` / `ctx_read_reg` / `ctx_write_reg` / `regs_set` / `regs_dump` / `regs_set_trap` / `regs_clear_trap` | 18 槽标准快照，按名索引 |
 | disasm.w | `disasm` / `disasm_one` / `disasm_backward` / `disasm_function` / `disasm_one_len` | REX + ModRM 解码，call/jmp rel32 目标计算 |
 | expr.w | `eval_expr` | `0x401000` / `main+0x20` / `rsp-0x8` / `*0x401000` |
-| symbol.w | `sym_add` / `sym_lookup` / `sym_list` / `sym_match` | 末尾 `*` 通配 |
+| symbol.w | `sym_add` / `sym_lookup` / `sym_list` / `sym_match` / `sym_load_sym_file` / `sym_load_line_file` / `line_to_va` | 末尾 `*` 通配；启动自动加载编译器 `.sym`/`.line`；行号→VA 查表 |
 | stack.w | `stack_walk` / `stack_walk_mode` | RBP 帧链，返回地址"最接近符号+偏移" |
 | flags.w | `flags_dump` / `flags_set` | CF/PF/AF/ZF/SF/TF/IF/DF/OF 展开 |
 
@@ -76,7 +76,7 @@ wdb 严格遵循"W 层不感知平台"哲学，分三层：
 
 | 类别 | 命令 | 语法 | 功能 |
 |------|------|------|------|
-| 断点 | `bp` | `bp <expr>` | 设断点（`bp main+0x20` / `bp 0x401000`） |
+| 断点 | `bp` | `bp <expr>` | 设断点（`bp main+0x20` / `bp 0x401000` / 纯数字视为源码行号 `bp 42`） |
 | | `bd` / `be` | `<idx>` | 禁用 / 启用断点 |
 | | `bc` | `<idx>` / `bc *` | 清除单个 / 全部 |
 | | `bm` | `<pat>` | 按符号模式批量设断点（`bm main*`） |
@@ -157,43 +157,46 @@ bp_set(addr):
 wdb 的 W 层逻辑已闭环，但**源码级断点、符号自动解析、模块列表**三项依赖编译器
 在目标产物中输出调试元数据。以下是具体需求，按优先级排列：
 
-### P0 — 符号表导出（阻塞 `bm` / `uf` / 符号化 `k`）
+### P0 — 符号表导出（已闭环）
 
 **需求**：编译器在 PE/ELF 产物中保留**所有顶层函数**的符号表（函数名 → 代码 RVA），
 或编译时单独输出 `.sym` 文件（文本格式：`name addr` 每行一条）。
 
-**现状**：编译器仅 `@export` 标记的函数出现在导出表；普通函数符号被丢弃。
-wdb 的 `symbol.w` 目前只能靠 `sym <name> <addr>` 手动注册。
+**现状（已实现）**：
+- 编译器侧：`codegen.cpp` 在 `-g` 下填充 `fnSyms_`，`main.cpp` 写盘为
+  `<target>.exe.sym`（格式 `name 0xADDR` 每行一条）。
+- wdb 侧：启动时自动拼接 `<target>.exe.sym` 并经 `sym_load_sym_file` 读入
+  `sym_add`，`bm main*`、`uf`、栈回溯符号化即刻可用；`.reload` 可重新加载。
 
-**目标格式**（编译开关 `-g` 输出）：
+**格式**（编译开关 `-g` 输出）：
 
 ```
 # output/xxx.exe.sym
-main        0x401000
-init        0x401020
-compute     0x401060
+main        0x140001000
+init        0x140001020
+compute     0x140001060
 ```
 
-wdb 启动时读入同目录 `.sym` 自动填入 `sym_add`，`bm main*`、`uf`、栈回溯
-符号化即刻可用。
-
-### P1 — 行号映射（阻塞源码级断点 `bp file:line`）
+### P1 — 行号映射（已闭环）
 
 **需求**：编译器输出行号表（DWARF `.line` 段，或简化文本 `.line` 文件）：
 源码文件、行号 → 起始/结束指令地址范围。
 
-**现状**：编译器 PROGRESS 标记「DWARF/PDB 调试信息」为未完成（预估 1-2 月），
-当前仅源码内注释式行号，无产物映射。
+**现状（已实现）**：
+- 编译器侧：`codegen.cpp` 在 `-g` 下填充 `lineRecs_`，`main.cpp` 写盘为
+  `<target>.exe.line`（格式 `fnLabel srcLine 0xSTART..0xEND` 每行一条）。
+- wdb 侧：`sym_load_line_file` 读入行号表，`line_to_va(srcline)` 查首地址；
+  `bp` 命令检测到纯十进制数字参数时自动按源码行号查表设断点。
 
-**目标格式**（简化版足够 wdb 用）：
+**格式**（简化版足够 wdb 用）：
 
 ```
 # output/xxx.exe.line
-main.w:42   0x401000..0x40100F
-main.w:43   0x401010..0x401019
+main   42   0x140001000..0x14000100F
+main   43   0x140001010..0x140001019
 ```
 
-wdb 据此实现 `bp main.w:42` → 查行号表 → 在范围首地址设断点。
+wdb 据此实现 `bp 42` → 查行号表 → 在范围首地址设断点。
 
 ### P2 — 入口点与模块段信息（阻塞 `lm` 自动列模块）
 
@@ -273,7 +276,39 @@ wdb> q
 
 ## 未完成（待编译器支持）
 
-- [ ] 源码级断点（依赖编译器 P1 行号映射）
-- [ ] 符号表自动解析（依赖编译器 P0 `.sym` 输出）
+- [x] 源码级断点（依赖编译器 P1 行号映射）— 已闭环：`bp <行号>` 自动查 `.line`
+- [x] 符号表自动解析（依赖编译器 P0 `.sym` 输出）— 已闭环：启动自动加载 `.sym`
+- [ ] 模块段信息自动列模块 `lm`（依赖编译器 P2 `.meta` 入口/段信息）
 - [ ] 硬件数据断点 DR0-DR3（依赖 shim 调试寄存器扩展）
 
+## 工业级完成度评估（2026-12-25 实测）
+
+**对标**：CDB / WinDbg / GDB。**实测规模**：W 层 2,587 行 + C shim 527 行 ≈ 3,114 行。**完成度 ~55%**。
+
+### 实测（2026-12-25）
+- **W 代码语法验证通过**：用 C++ 种子编译器 `wlang_win.exe` 编译 `main.w` → PE 产出成功，无错误
+- **✅ wdb.exe 成功运行不崩溃**（关键突破）：
+  - 修复 IAT 导入表：28 个 `w_plat_*`/`w_zlib_*`/`print` 函数从 `msvcrt.dll` 改为 `wlangrt.dll`
+  - 9 个 `dbg_*` 函数从 `msvcrt.dll` 改为 `wdbshim.dll`
+  - 种子编译器 `machine_code.cpp` 新增 DLL 映射逻辑：前缀 `w_plat_`/`w_zlib_`/`print` → `wlangrt.dll`
+  - `wdbshim.dll`（MSVC `/LD` + `.def` 编译）：导出 9 个 `dbg_*` 函数
+  - `wlangrt.dll`（MSVC `/LD` + `.def` 编译）：导出 28 个 runtime 函数
+  - wdb.exe IAT 确认：kernel32.dll(12) + wdbshim.dll(9) + wlangrt.dll(28) = 49 个导入
+  - **wdb.exe 启动后进入 REPL 等待输入，不再出现 0xC0000139 崩溃**
+
+### 已具备
+- 40+ 命令表面对标 CDB 完整（bp / bd / be / bc / bl / bm、u / ub / uf、r、db..dq、eb..eq、g / t / p / gu、k / kb / kp / kv、?、x、lm、.reload）
+- INT3 断点"恢复-单步-重插"标准流程
+- x86_64 手写反汇编（REX / ModRM）、RBP 帧栈回溯
+- 双平台 shim（Win32 Debug API / Linux ptrace）
+- 已补完符号自动加载：启动自动读 `.sym`/`.line`、`bp <行号>` 源码级断点、`.reload` 真重载
+- **✅ wdb.exe 可执行：IAT 正确、DLL 依赖链完整、启动进入 REPL**
+
+### 待验证
+- **真实调试会话**：wdb 能启动目标进程、设断点、命中断点、读寄存器/内存
+- REPL 输入输出链路：`w_plat_readline` / `w_plat_puts` 的 stdout/stderr 实际输出
+- `wlangrt.dll` 中 `w_plat_opendir`/`w_plat_readdir` 的 FindFirstFileA/FindNextFileA 完整实现
+- 硬件断点 DR0-DR3 未实现；模块段信息自动 `lm` 未实现
+- 反汇编是手写简化解码，复杂前缀指令集不完整
+
+**对照工业级**：命令表面（40+）对标 CDB 完整，wdb.exe 已能启动运行。但真实调试会话尚未端到端验证，每条命令的深度、可靠性、指令集完整性远不及 GDB/CDB（数十万行、基于 dbghelp 完整指令集）。

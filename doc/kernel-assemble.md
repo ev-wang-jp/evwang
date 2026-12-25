@@ -1157,3 +1157,36 @@ PASS  generic    (泛型单态化)
 - 状态标记为 ✅：从核完整唤醒序列就绪，QEMU `-smp N` 时所有核心将在线运行
 
 **编译验证**：`kernel_assemble_build.ps1` 全量通过，`wlang_bootstrap.exe` 110MB 正常生成。
+
+## 十九、工业级完成度评估（2026-12 实测）
+
+**对标**：GCC / LLVM。**实测规模**：C++ 种子 10,923 行（49 文件）+ W 自举 `parser.w` 3,118 行 + stdlib 22 文件 2,815 行 ≈ 1.69 万行。**完成度 ~25%**（五内核项目中最高，但远低于工业级）。
+
+### 19.1 本次实测（2026-12-25，MSVC 工具链真实构建）
+
+**真实打通的链路**：
+- MSVC 2022 Community（cl.exe 19.44）+ cmake 3.30.8 真实构建 C++ 种子编译器 `wlang_win.exe`（635KB）成功
+- 种子编译器自举 `parser.w` → `wlang_bootstrap.exe`（110,603,776 字节）生成成功
+- 种子编译器能编译最小 W 文件（`_mini.w` → PE 成功，完整 IAT/RELOC 输出）
+- 种子编译器能编译 wdb 的 `main.w`（2,587 行，含我新加的 .sym/.line 代码）→ `wdb_test.exe` PE 产出成功（仅未使用变量警告，无错误）
+
+**真实暴露的致命 bug**：
+- **`wlang_bootstrap.exe` 卡死**（实证）：连无 import 的最小 `_mini.w` 都 90 秒超时无输出。W 自举编译器"生成了但从未被使用验证"——它只能编译 parser.w（自举阶段由种子编译器驱动），不能编译任何普通 W 文件。这是 parser.w 的深层 bug，导致自举产物不可用。
+- **种子编译器不支持 `-c`/`.obj` 输出**（实证 usage）：直接产出完整 PE。wdb 构建脚本期望 `wlang -c main.w -> wdb.obj` 再 link C shim，此流程不兼容。
+- **wdb_test.exe 运行时无输出**（实证）：PE 产出成功但运行退出无任何 stdout/stderr——C shim（debug_shim_win.c 的 dbg_start 等）未链接，程序入口即异常。
+
+### 19.2 已具备（实证）
+- 前端完整：lexer / parser / typecheck / 泛型单态化 / 浮点 / AST 层优化 pass 链
+- 三后端能出代码：x86_64 PE、arm64 ELF64、C 文本
+- 种子编译器能编译 wdb 全部 W 代码（语法验证通过）
+- stdlib 22 文件，`fs.w` 已完整
+- `-g` 调试信息：codegen 填充 `fnSyms_`/`lineRecs_`，main.cpp 写盘为 `.sym`/`.line`
+
+### 19.3 致命缺口
+- **W 自举产物不可用**（最大 bug）：`wlang_bootstrap.exe` 卡死，需修 parser.w（3,118 行）的深层问题
+- **SSA IR 是死路径**（实证 `main.cpp:294-337`）：IR 算了但后端仍直接吃 AST
+- **种子编译器不支持 `.obj` 输出**：wdb/wit/wsql 的"C shim 链接"流程跑不通
+- 原生后端 GC/异常/channel/go 为简化接入
+- 文档 §三 称"已拆成 7 个文件"，实测 `src_w/` 仅 `parser.w` 一个
+
+**对照工业级**：前端 + AST 后端是"能自举的玩具编译器"。GCC ≈ 1500 万行，本项目 ≈ 1.69 万行。要达工业级需：修自举产物卡死、SSA 真驱动 codegen、支持 .obj 增量编译、LTO/PGO、完整 DWARF——均为大工程。

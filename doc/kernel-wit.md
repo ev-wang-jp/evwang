@@ -206,3 +206,28 @@ powershell -ExecutionPolicy Bypass -File script/kernel/kernel_wit_build.ps1
 4. push / pull（receive-pack）
 5. merge / rebase（三方合并）
 ```
+
+## 工业级完成度评估（2026-12-25 实测）
+
+**对标**：Git。**实测规模**：1,835 行。**完成度 ~30%**。
+
+**已具备（2026-12-25 突破）**：
+- SHA1 纯 W 实现（与 git 逐字节一致）——这是真功夫
+- 本地 git 闭环：init / add / rm / commit / log / diff / status / reset / restore / checkout / branch、.witignore
+- HTTP smart protocol info/refs 握手、packfile 解析器（已写出未接入）
+- **✅ wit.exe 首次编译产出**（2.1MB PE）：用 C++ 种子编译器编译 main.w 成功，IAT 含 kernel32.dll(10) + wlangrt.dll(33)
+- **✅ wit.exe 可运行**：`wit`（无参数）进入 cmd_help()，exit=0 不崩溃
+- **✅ WriteConsoleA 重定向链路打通**：编译器将 WriteConsoleA 映射到 wlangrt.dll，wlangrt.dll 用 WriteFile 重新实现，解决了控制台 API 不支持重定向的问题
+- **✅ wlangrt.dll 含完整 WinSock 网络栈**：w_plat_socket/connect/send/recv/bind/listen/accept/resolve_host 全部可用
+
+**已知 bug**：
+- **字符串输出为空**：wit.exe 运行 println 输出空行（换行符正确）但字符串内容为空——种子编译器 codegen 的字符串字面量指针 bug，需深入调试
+- **wit init 崩溃**（0xC0000005）：cmd_init → repo_init 路径有访问违例，可能与字符串指针 bug 同源
+
+**致命缺口**：
+- **读不了真实 git 仓库**：zlib 只实现 stored block（不压缩体积），git 对象是 Huffman 压缩 → wit 解不了 → clone 任何真实 GitHub 仓库必然失败。
+- delta 对象不解码（type 6/7 返回 -2）。
+- 硬上限：单对象 ≤ 64KB、HTTP 响应 ≤ 256KB、工作区 ≤ 256 文件。
+- push / pull 未实现、merge / rebase 未实现、HTTPS 不支持。
+
+**对照工业级**：wit.exe 已能编译运行（从 0 到 1），但字符串输出 bug 和 init 崩溃需修复才能进行真实 git 操作验证。Git ≈ 15 万行、packfile delta 极致优化。

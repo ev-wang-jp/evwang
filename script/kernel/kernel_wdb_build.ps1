@@ -34,10 +34,12 @@ if ($Clean) {
     return
 }
 
-$WLANG = "$ProjectRoot\output\kernel\wlang_bootstrap.exe"
+$WLANG = "$ProjectRoot\src\kernel\compiler\src\build\Release\wlang_win.exe"
 if (-not (Test-Path $WLANG)) {
-    Write-Host "error: compiler not found: $WLANG" -ForegroundColor Red
-    Write-Host "       run first: powershell -ExecutionPolicy Bypass -File script/kernel/kernel_assemble_build.ps1" -ForegroundColor Red
+    $WLANG = "$ProjectRoot\output\kernel\wlang_bootstrap.exe"
+}
+if (-not (Test-Path $WLANG)) {
+    Write-Host "error: compiler not found" -ForegroundColor Red
     exit 1
 }
 
