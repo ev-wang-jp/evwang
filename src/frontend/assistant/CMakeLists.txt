@@ -69,6 +69,7 @@ set(PROJECT_SOURCES
         common/pdfparser.h
         common/pdfparser.cpp
         common/sshaskpass.h
+        common/sshclient.h
         common/ansiparser.h
         common/ansiparser.cpp
         common/appnetwork.h

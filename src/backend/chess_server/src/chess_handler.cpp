@@ -1,9 +1,7 @@
 #include "chess_handler.h"
 #include "util/log.h"
 #include <nlohmann/json.hpp>
-#include <map>
-#include <mutex>
-#include <random>
+#include <utility>
 
 using json = nlohmann::json;
 
@@ -13,37 +11,19 @@ namespace {
 
 auth::Jwt* g_jwt = nullptr;
 
-struct ChessGame {
-    int board[15][15] = {};
-    int turn = 1;
-    int winner = 0;
-    int moveCount = 0;
-    std::string sessionId;
-    int playerId = 0;
-};
-
-std::mutex g_gamesMutex;
-std::map<std::string, ChessGame> g_games;
-
-std::string makeSessionId() {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
-    std::uniform_int_distribution<int> dist(100000, 999999);
-    return "game_" + std::to_string(dist(gen));
-}
-
-bool checkWin(ChessGame& g, int player, int row, int col) {
+// 在指定棋盘上判断 player 是否在 (row, col) 处形成五连
+bool checkWin(int board[15][15], int player, int row, int col) {
     const int dirs[4][2] = {{0,1}, {1,0}, {1,1}, {1,-1}};
     for (auto& d : dirs) {
         int count = 1;
         for (int i = 1; i < 5; i++) {
             int r = row + d[0]*i, c = col + d[1]*i;
-            if (r < 0 || r >= 15 || c < 0 || c >= 15 || g.board[r][c] != player) break;
+            if (r < 0 || r >= 15 || c < 0 || c >= 15 || board[r][c] != player) break;
             count++;
         }
         for (int i = 1; i < 5; i++) {
             int r = row - d[0]*i, c = col - d[1]*i;
-            if (r < 0 || r >= 15 || c < 0 || c >= 15 || g.board[r][c] != player) break;
+            if (r < 0 || r >= 15 || c < 0 || c >= 15 || board[r][c] != player) break;
             count++;
         }
         if (count >= 5) return true;
@@ -51,23 +31,32 @@ bool checkWin(ChessGame& g, int player, int row, int col) {
     return false;
 }
 
-std::pair<int,int> aiMove(ChessGame& g) {
+bool hasEmptyCell(int board[15][15]) {
+    for (int r = 0; r < 15; r++)
+        for (int c = 0; c < 15; c++)
+            if (board[r][c] == 0) return true;
+    return false;
+}
+
+// 简化评分法 AI：遍历所有空位，按周围己方/敌方子数打分，取最高分
+std::pair<int,int> aiMove(int board[15][15]) {
     int bestScore = -1, bestR = 7, bestC = 7;
     for (int r = 0; r < 15; r++) {
         for (int c = 0; c < 15; c++) {
-            if (g.board[r][c] != 0) continue;
+            if (board[r][c] != 0) continue;
             int score = 0;
             for (int dr = -2; dr <= 2; dr++) {
                 for (int dc = -2; dc <= 2; dc++) {
                     int nr = r+dr, nc = c+dc;
                     if (nr<0||nr>=15||nc<0||nc>=15) continue;
-                    if (g.board[nr][nc] == 2) score += 10;
-                    if (g.board[nr][nc] == 1) score += 8;
+                    if (board[nr][nc] == 2) score += 10;
+                    if (board[nr][nc] == 1) score += 8;
                 }
             }
             if (score > bestScore) { bestScore = score; bestR = r; bestC = c; }
         }
     }
+    if (bestScore <= 0 && board[7][7] == 0) return {7, 7};  // 开局天元
     return {bestR, bestC};
 }
 
@@ -82,16 +71,12 @@ int authenticateUser(const http::Request& req) {
     try { return std::stoi(claims.sub); } catch (...) { return -1; }
 }
 
-json boardToJson(ChessGame& g) {
-    json boardArr = json::array();
-    for (int r = 0; r < 15; r++) {
-        json rowArr = json::array();
-        for (int c = 0; c < 15; c++) {
-            rowArr.push_back(g.board[r][c]);
-        }
-        boardArr.push_back(rowArr);
-    }
-    return boardArr;
+http::Response badJson(int code, const char* msg) {
+    json j;
+    j["code"] = code;
+    j["message"] = msg;
+    j["data"] = nullptr;
+    return http::Response::json(code, j.dump());
 }
 
 }  // namespace
@@ -103,97 +88,61 @@ void ChessHandler::init(auth::Jwt* jwt) {
 void ChessHandler::registerRoutes(http::Router& router) {
     using Handler = std::function<http::Response(const http::Request&)>;
 
-    router.add("POST", "/api/v1/chess/new", Handler([](const http::Request& req) {
+    // 无状态 AI 落子：客户端传入当前完整棋盘 + 玩家最后一手坐标，
+    // 服务端只返回 AI 该走的坐标与胜负结果，不保存任何对局。
+    router.add("POST", "/api/v1/chess/ai-move", Handler([](const http::Request& req) {
         int uid = authenticateUser(req);
-        if (uid < 0) return http::Response::json(401, R"({"code":401,"message":"unauthorized"})");
-
-        ChessGame game;
-        game.sessionId = makeSessionId();
-        game.playerId = uid;
-        {
-            std::lock_guard<std::mutex> lk(g_gamesMutex);
-            g_games[game.sessionId] = game;
-        }
-
-        json root;
-        root["code"] = 0;
-        root["data"]["session_id"] = game.sessionId;
-        root["data"]["message"] = "新对局已开始，你执黑先行";
-        return http::Response::json(200, root.dump());
-    }));
-
-    router.add("POST", "/api/v1/chess/move", Handler([](const http::Request& req) {
-        int uid = authenticateUser(req);
-        if (uid < 0) return http::Response::json(401, R"({"code":401,"message":"unauthorized"})");
+        if (uid < 0) return badJson(401, "unauthorized");
 
         auto body = json::parse(req.body, nullptr, false);
-        if (body.is_discarded()) return http::Response::json(400, R"({"code":400,"message":"invalid body"})");
+        if (body.is_discarded()) return badJson(400, "invalid body");
 
-        std::string sid = body.value("session_id", "");
-        int row = body.value("row", -1);
-        int col = body.value("col", -1);
+        if (!body.contains("board") || !body["board"].is_array() ||
+            body["board"].size() != 15)
+            return badJson(400, "棋盘必须是 15x15 二维数组");
 
-        if (row < 0 || row >= 15 || col < 0 || col >= 15)
-            return http::Response::json(400, R"({"code":400,"message":"无效坐标"})");
-
-        ChessGame* game = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(g_gamesMutex);
-            auto it = g_games.find(sid);
-            if (it == g_games.end()) return http::Response::json(404, R"({"code":404,"message":"对局不存在"})");
-            game = &it->second;
-        }
-
-        if (game->winner != 0) return http::Response::json(400, R"({"code":400,"message":"对局已结束"})");
-        if (game->board[row][col] != 0) return http::Response::json(400, R"({"code":400,"message":"该位置已被占用"})");
-
-        game->board[row][col] = 1;
-        game->moveCount++;
-        if (checkWin(*game, 1, row, col)) {
-            game->winner = 1;
-        }
-
-        if (game->winner == 0) {
-            auto [ar, ac] = aiMove(*game);
-            game->board[ar][ac] = 2;
-            game->moveCount++;
-            if (checkWin(*game, 2, ar, ac)) {
-                game->winner = 2;
+        int board[15][15] = {};
+        for (int r = 0; r < 15; r++) {
+            if (!body["board"][r].is_array() || body["board"][r].size() != 15)
+                return badJson(400, "棋盘必须是 15x15 二维数组");
+            for (int c = 0; c < 15; c++) {
+                int v = body["board"][r][c].is_number_integer()
+                            ? body["board"][r][c].get<int>() : -1;
+                if (v < 0 || v > 2) return badJson(400, "棋盘取值只能是 0(空)/1(玩家)/2(AI)");
+                board[r][c] = v;
             }
         }
 
-        if (game->winner == 0 && game->moveCount >= 225) {
-            game->winner = 3;
+        int lastRow = body.value("last_row", -1);
+        int lastCol = body.value("last_col", -1);
+
+        int winner = 0;
+        if (lastRow >= 0 && lastRow < 15 && lastCol >= 0 && lastCol < 15 &&
+            board[lastRow][lastCol] == 1 && checkWin(board, 1, lastRow, lastCol))
+            winner = 1;  // 玩家已连五，AI 无需落子
+
+        int aiRow = -1, aiCol = -1;
+        if (winner == 0) {
+            if (!hasEmptyCell(board)) {
+                winner = 3;  // 棋盘已满，平局
+            } else {
+                auto [r, c] = aiMove(board);
+                aiRow = r;
+                aiCol = c;
+                board[r][c] = 2;
+                if (checkWin(board, 2, r, c)) {
+                    winner = 2;
+                } else if (!hasEmptyCell(board)) {
+                    winner = 3;
+                }
+            }
         }
 
         json root;
         root["code"] = 0;
-        root["data"]["session_id"] = sid;
-        root["data"]["winner"] = game->winner;
-        root["data"]["move_count"] = game->moveCount;
-        root["data"]["board"] = boardToJson(*game);
-        return http::Response::json(200, root.dump());
-    }));
-
-    router.add("GET", "/api/v1/chess/state", Handler([](const http::Request& req) {
-        int uid = authenticateUser(req);
-        if (uid < 0) return http::Response::json(401, R"({"code":401,"message":"unauthorized"})");
-
-        std::string sid = req.query("session_id");
-        ChessGame* game = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(g_gamesMutex);
-            auto it = g_games.find(sid);
-            if (it == g_games.end()) return http::Response::json(404, R"({"code":404,"message":"对局不存在"})");
-            game = &it->second;
-        }
-
-        json root;
-        root["code"] = 0;
-        root["data"]["session_id"] = sid;
-        root["data"]["winner"] = game->winner;
-        root["data"]["move_count"] = game->moveCount;
-        root["data"]["board"] = boardToJson(*game);
+        root["data"]["winner"] = winner;   // 0 继续 / 1 玩家胜 / 2 AI 胜 / 3 平局
+        root["data"]["ai_row"] = aiRow;
+        root["data"]["ai_col"] = aiCol;
         return http::Response::json(200, root.dump());
     }));
 }

@@ -1,25 +1,29 @@
 ﻿# EVANG 项目总览
 
 一体化协作与研发平台：后端（`main_server`，C++20）提供统一网络入口与全业务 API，
-独立股票行情（`stock_server`）、语言学习（`language_server`）与餐品（`meal_server`）服务从主服务摘出单独部署，
-Web 前端托管其后，PC 助手与 W 内核生态作为配套。所有代码位于 `src/`。
+股票行情（`stock_server`）、语言学习（`language_server`）、餐品（`meal_server`）、
+获客用量（`lead_server`）、AI 网关（`llm_server`）、五子棋（`chess_server`）、
+视频点播（`video_server`）共 7 个子服务从主服务摘出单独部署，Web 前端托管其后，
+PC 助手与 W 内核生态作为配套。所有代码位于 `src/`。
 
 ```
 src/
 ├── backend/server          EVANG 主服务（C++20 / CMake）→ main_server
-├── backend/stock_server    独立股票行情 + 量化表框架（新浪代理，自行建表）→ stock_server
-├── backend/language_server 独立语言学习服务（词库 / 积分 / 排名，自行建表）→ language_server
-├── backend/meal_server     独立餐品服务（菜品 / 做法步骤 / 点击热度）→ meal_server
-├── frontend/assistant  PC 助手（Qt6 桌面工具集，几十个功能 Tab）
-├── frontend/factory-com 工厂通讯（uni-app 单工程：管理员 H5 上位机 + 安卓客户端 App）
-├── frontend/leadapp    获客查询 Agent（Python FastAPI + Playwright，纯 Web 工程）
-├── frontend/web        Web 管理端（Vue3 + Vite，由主服务静态托管）
-└── kernel/             W 语言生态
- │   ├── compiler        W 语言编译器（C++ 种子 → 纯 W 自举）
-    ├── os              WOS 操作系统内核（W 实现）
-    ├── wdb             W 语言调试器（CDB 对标，W 实现，跨平台）
-    └── wit             W 版 git（对象格式兼容）
+├── backend/stock_server    独立股票行情 + 量化表框架（新浪代理，自行建表）→ stock_server :8000
+├── backend/language_server 独立语言学习服务（词库 / 积分 / 排名，自行建表）→ language_server :8001
+├── backend/meal_server     独立餐品服务（菜品 / 做法步骤 / 点击热度）→ meal_server :8002
+├── backend/lead_server     独立获客用量服务（额度扣减，与 leadapp 配套）→ lead_server :8003
+├── backend/llm_server      独立 AI 网关（透传 DeepSeek，密钥只存服务端）→ llm_server :8004
+├── backend/chess_server    独立五子棋服务（15x15 棋盘 + AI）→ chess_server :8005
+├── backend/video_server    独立视频点播服务（HTTP Range + 防下载）→ video_server :8006
+├── frontend/assistant      PC 助手（Qt6 桌面工具集，12 个一级页 + 数十二级 Tab）
+├── frontend/factory-com    工厂通讯（uni-app 单工程：管理员 H5 上位机 + 安卓客户端 App）
+└── frontend/leadapp        获客查询 Agent（Python tkinter GUI + Playwright）
 ```
+
+> 以下子项目在文档体系中有完整设计，但**源码未包含在本检出中**（独立仓库或计划中）：
+> `frontend/web`（Vue3 管理端）、`kernel/compiler`（W 编译器）、`kernel/os`（WOS）、
+> `kernel/wdb`（W 调试器）、`kernel/wit`（W 版 git）。相关设计文档见文末项目文档表。
 
 ## 各项目简介
 
@@ -40,6 +44,21 @@ src/
   支持菜品上传（做法为可增删的步骤列表，按换行存储）、分类筛选、热度点击计数。
   不连接主服务数据库，仅共享 `jwt_secret` 自行鉴权。
 
+- **backend/lead_server**：获客用量独立服务，管理 leadapp 的抓取额度（首次免费、后续收费）。
+  每次抓取前 `POST /api/v1/leadgen/quota/consume` 扣减额度，不足时拦截。
+  不连接主服务数据库，仅共享 `jwt_secret` 自行鉴权。
+
+- **backend/llm_server**：AI 网关独立服务，统一透传 DeepSeek 等大模型。
+  **密钥只存服务端**，客户端只发 `{provider, model, messages, source}`；
+  `source=leadapp` 表示已在 lead_server 付过费，此处免费。不连接主服务数据库。
+
+- **backend/chess_server**：五子棋独立服务，内存中 15×15 棋盘 + 简化 AI（评分法）。
+  玩家执黑先行，AI 执白自动落子，五子连珠判定胜负。不连接主服务数据库。
+
+- **backend/video_server**：视频点播独立服务，扫描视频目录、提供 HTTP Range 流式播放。
+  防下载保护：强制 Range 头 + 一次性 JWT 播放凭证（5 分钟过期）+ URL 不暴露真实文件名。
+  扣费逻辑在主服务侧（扣用户点数 + 写 points_log），不连接主服务数据库。
+
 - **frontend/assistant**：Qt6 跨平台桌面工具集：系统信息/进程/软件分析、网络诊断
   抓包、SSH/SFTP 远程、数据库、AI 聊天、股市行情、英雄联盟辅助等数十个 Tab。
 
@@ -48,9 +67,12 @@ src/
   `host/server.js`（Node 零依赖，位于工程内）作为上位机宿主：TCP/WS 中转、UDP 广播
   发现、上下线管理、历史回放、存储卡默认值下发。不依赖后端鉴权体系。
 
-- **frontend/leadapp**：获客查询 Agent（Python FastAPI Web）。多平台线索抓取：
+- **frontend/leadapp**：获客查询 Agent（Python tkinter 桌面 GUI）。多平台线索抓取：
   B站走官方 API + WBI 签名，抖音/快手/小红书用 Playwright 浏览器自动化。
-  服务端渲染（Jinja2），无需前端构建，直接 `python app.py` 启动。
+  后端鉴权（手机号 + 短信验证码）、用量扣减、AI 线索提取（DeepSeek）全部走主服务透传，
+  本地不持有任何密钥。直接 `python app.py` 弹出 GUI 窗口。
+
+> 以下 kernel/ 子项目**源码未包含在本检出中**（独立仓库），描述为设计文档快照。
 
 - **kernel/compiler**：W 系统级语言编译器。C++ 种子实现 → 编译 `src_w/frontend/parser.w`
   得纯 W 版 → 自举固定点校验，产物 `output/kernel/wlang_bootstrap.exe`；
@@ -78,13 +100,13 @@ src/
 
 ```
 output/
-├── backend/{main_server,stock_server,language_server,meal_server}  后端可执行
+├── backend/{main_server,stock_server,language_server,meal_server,
+│           lead_server,llm_server,chess_server,video_server}  后端可执行
 ├── frontend/
-│   ├── web/                Web 管理端静态页（Vue3 build 产物）
 │   ├── assistant/          PC 助手（含 tools/）
 │   ├── factory-com/        工厂通讯（h5/ 管理端静态页 + app/ 安卓客户端资源包）
-│   └── leadapp/            获客 Agent（Python 源码 + 模板 + 静态）
-└── kernel/
+│   └── leadapp/            获客 Agent（Python tkinter 源码）
+└── kernel/                 W 内核生态产物（源码不在本检出，独立仓库构建）
     ├── wlang_bootstrap.exe  W 自举编译器（110MB x86_64 PE）
     ├── os/kernel.bin         WOS 内核映像
     ├── os/wosa.iso          WOS 可引导光盘映像（El Torito，纯 Python 生成）
@@ -94,46 +116,54 @@ output/
 
 | 脚本 | 用途 | 最终产物 |
 |------|------|----------|
-| `back_server_build.sh` | 编译主服务 main_server（子服务各自独立编译） | `output/backend/main_server` |
+| `back_all_build.sh` | **全量编译所有 8 个后端服务**（一键产出） | `output/backend/` |
+| `back_server_build.sh` | 编译主服务 main_server | `output/backend/main_server` |
 | `back_server_install.sh` | 主服务安装（运行即重装：删旧二进制 → 装新主服务 + 前端） | 部署到单根目录 |
+| `back_server_uninstall.sh` | 主服务卸载（删 systemd 单元 / 二进制 / 前端，保留数据） | — |
 | `back_stock_server_build.sh` | 单独编译股票服务 | `output/backend/stock_server` |
 | `back_language_server_build.sh` | 单独编译语言服务 | `output/backend/language_server` |
 | `back_meal_server_build.sh` | 单独编译餐品服务 | `output/backend/meal_server` |
-| `front_web_build.sh` | Web 前端构建（npm install + build，产物发布到 output/ 后清理 dist/） | `output/frontend/web/` |
+| `back_lead_server_build.sh` | 单独编译获客用量服务 | `output/backend/lead_server` |
+| `back_llm_server_build.sh` | 单独编译 AI 网关服务 | `output/backend/llm_server` |
+| `back_chess_server_build.sh` | 单独编译五子棋服务 | `output/backend/chess_server` |
+| `back_video_server_build.sh` | 单独编译视频点播服务 | `output/backend/video_server` |
 | `front_assistant_build.sh` | PC 助手构建（cmake+Qt6，`-e online\|offline`） | `output/frontend/assistant/` |
 | `front_factory_build.sh` | 工厂通讯构建（uni-app：H5 管理端 + App 资源包） | `output/frontend/factory-com/` |
-| `front_leadapp_build.sh` | 获客 Agent 打包（Python 源码 + 模板 + 静态） | `output/frontend/leadapp/` |
+| `front_leadapp_build.sh` | 获客 Agent 打包（Python 源码） | `output/frontend/leadapp/` |
 | `kernel_assemble_build.ps1` | W 编译器自举构建（Windows：cmake 种子 -> parser.w 自举） | `output/kernel/wlang_bootstrap.exe` |
 | `kernel_os_build.ps1` | WOS 内核编译（wlang -native） | `output/kernel/os/kernel.bin` |
 | `kernel_wdb_build.ps1` / `.sh` | W 调试器编译（Win/Linux） | `output/kernel/wdb/wdb(.exe)` |
 | `kernel_wit_build.ps1` | W 版 git 编译 | `output/kernel/wit/wit.exe` |
 | `config.example.conf` | 后端配置模板（安装时 sed 生成） | — |
 
+> `front_web_build.sh`（Vue3 管理端）对应的 `frontend/web` 源码不在本检出中，脚本保留以备独立仓库接入。
+
 单根目录部署（默认 `/home/user/data`），二进制/前端/配置与
-repos、mail、uploads、works、logs、db（main/stock/lang/meal）、res（files/videos/softwares/showcases）数据全部收拢其下。
-`systemd` **仅托管 `main_server`**；`stock_server` / `language_server` / `meal_server` 经 Web「服务管理」
-上传二进制后以 daemon 启动（详见 [backend-stock.md](backend-stock.md) /
-[backend-language.md](backend-language.md) / [backend-meal.md](backend-meal.md)）。
+logs、db（main/stock/lang/meal/lead/llm/chess/video）、res（files/videos/softwares/showcases/avatars）数据全部收拢其下。
+`systemd` **仅托管 `main_server`**；其余 7 个子服务（stock / language / meal / lead / llm / chess / video）
+经 Web「服务管理」上传二进制后以 daemon 启动（详见 [backend-stock.md](backend-stock.md) /
+[backend-language.md](backend-language.md) / [backend-meal.md](backend-meal.md) /
+[backend-chess.md](backend-chess.md) / [backend-video.md](backend-video.md)）。
 **一处配置两端生效**：子服务未显式传 `--port` / `--jwt-secret` 时，
-自动从主服务 `config.conf` 读 `http.stock_port` / `http.language_port` / `http.meal_port` / `jwt_secret`，
+自动从主服务 `config.conf` 读 `http.stock_port` / `http.language_port` / `http.meal_port` /
+`http.lead_port` / `http.llm_port` / `http.chess_port` / `http.video_port` / `jwt_secret`，
 Web 上传启动命令留空即可对齐。
 
 ## 快速开始
 
 ```bash
-# 1. 编译
-bash script/backend/back_server_build.sh        # 主服务（cmake + g++ + libssl）
-bash script/backend/back_meal_server_build.sh   # 餐品子服务（如需「吃了么」）
-bash script/frontend/front_web_build.sh         # Web 前端（Vue3 管理端）
-powershell script/kernel/kernel_assemble_build.ps1  # W 编译器（cmake 种子 -> parser.w 自举）
+# 1. 编译（全量一键产出 8 个后端二进制）
+bash script/backend/back_all_build.sh Release
+#    -> output/backend/{main_server,stock_server,language_server,meal_server,
+#                       lead_server,llm_server,chess_server,video_server}
 
 # 2. 部署主服务（root）
 sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 #    -> 删旧二进制 -> 装新主服务 + 前端 + 配 systemd + 启动
 #    -> 浏览器访问 http://服务器IP
 
-# 3. 部署子服务
-#    打开 Web「服务管理」页，上传 stock_server / language_server / meal_server 二进制，
+# 3. 部署子服务（按需）
+#    打开 Web「服务管理」页，上传所需子服务二进制，
 #    启动命令留空，点「启动」即可（自动读 config.conf 的端口与密钥）
 ```
 
@@ -148,6 +178,8 @@ sudo bash script/backend/back_server_install.sh --data-root /home/user/data
 | [backend-stock.md](backend-stock.md) | 股票服务 stock_server | 架构 / 编码约定 / 6 张量化表模子 / 接口 |
 | [backend-language.md](backend-language.md) | 语言服务 language_server | 架构 / 编码约定 / 4 张业务表 / 接口 |
 | [backend-meal.md](backend-meal.md) | 餐品服务 meal_server | 架构 / 编码约定 / 3 张业务表 / 接口 |
+| [backend-chess.md](backend-chess.md) | 五子棋服务 chess_server | 15×15 棋盘 / AI / 接口 |
+| [backend-video.md](backend-video.md) | 视频点播服务 video_server | Range 流 / 防下载保护 / 扣费 |
 | [frontend-assistant.md](frontend-assistant.md) | PC 助手 | 构建 / 依赖 / 功能 Tab / 联调 |
 | [frontend-factory-com.md](frontend-factory-com.md) | 工厂通讯 | 架构 / 构建 / 存储卡 / 协议 |
 | [frontend-leadapp.md](frontend-leadapp.md) | 获客查询 Agent | 技术栈 / 爬虫实现 / 流程 / 本地运行 |

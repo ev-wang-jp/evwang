@@ -7,18 +7,22 @@
 ## 1. 目录结构
 
 ```
-e:/project/
+f:/evwang/
 ├── src/                所有源码
-│   ├── backend/        后端服务
-│   │   ├── server/         主服务（C++20）
-│   │   ├── stock_server/   股票服务（C++20）
-│   │   ├── language_server/语言服务（C++20）
-│   │   └── meal_server/    餐品服务（C++20）
+│   ├── backend/        后端服务（C++20）
+│   │   ├── server/         主服务 main_server（统一网络入口）
+│   │   ├── stock_server/   股票行情服务 :8000
+│   │   ├── language_server/语言学习服务 :8001
+│   │   ├── meal_server/    餐品服务 :8002
+│   │   ├── lead_server/    获客用量服务 :8003
+│   │   ├── llm_server/     AI 网关服务 :8004
+│   │   ├── chess_server/   五子棋服务 :8005
+│   │   └── video_server/   视频点播服务 :8006
 │   ├── frontend/       前端应用
-│   │   ├── assistant/      PC 助手（Qt6）
-│   │   ├── factory-com/ 工厂通讯（uni-app）
-│   │   └── leadapp/       获客 Agent（Python FastAPI + Electron）
-│   └── kernel/         W 语言生态
+│   │   ├── assistant/      PC 助手（Qt6 桌面工具集）
+│   │   ├── factory-com/   工厂通讯（uni-app）
+│   │   └── leadapp/       获客 Agent（Python tkinter + Playwright）
+│   └── kernel/         W 语言生态（源码不在本检出，独立仓库）
 │       ├── compiler/    W 语言编译器（C++ 种子 → 纯 W 自举）
 │       ├── os/          WOS 操作系统内核（W 实现）
 │       ├── wdb/         W 语言调试器（CDB 对标）
@@ -28,7 +32,7 @@ e:/project/
 │   ├── frontend/
 │   └── kernel/
 ├── doc/                所有项目文档（一个项目一份 .md）
-├── output/             编译产物统一输出
+├── output/             编译产物统一输出（gitignore）
 ├── res/                静态资源（图片、模板等）
 ├── .vscode/
 │   └── tasks.json      VSCode 任务配置（与 script/ 1:1 对应）

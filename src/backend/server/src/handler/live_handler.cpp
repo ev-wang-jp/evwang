@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fstream>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -126,6 +127,36 @@ http::Response LiveHandler::channels(const http::Request& req, Guard* g) {
         }
         arr.push_back(it);
     }
+
+    // 合并项目群：每个当前用户是成员的项目 = 一个 project 类型会话
+    if (const Config* cfg = g->cfg()) {
+        try {
+            std::ifstream in(cfg->data_root + "/res/projects.json");
+            if (in) {
+                json pj; in >> pj;
+                if (pj.contains("projects") && pj["projects"].is_array()) {
+                    for (auto& p : pj["projects"]) {
+                        bool isMember = false;
+                        if (p.contains("members") && p["members"].is_array()) {
+                            for (auto& m : p["members"]) {
+                                if (m.is_string() && m.get<std::string>() == actor.account) {
+                                    isMember = true; break;
+                                }
+                            }
+                        }
+                        if (!isMember) continue;
+                        json it;
+                        it["id"] = "project_" + std::to_string(p.value("id", (int64_t)0));
+                        it["kind"] = "project";
+                        it["type"] = "project";
+                        it["name"] = p.value("name", "");
+                        arr.push_back(it);
+                    }
+                }
+            }
+        } catch (...) {}
+    }
+
     json data;
     data["channels"] = arr;
     data["defaultChannelId"] = std::to_string(pub);

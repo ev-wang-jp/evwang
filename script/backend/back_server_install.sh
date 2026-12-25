@@ -104,6 +104,18 @@ else
   echo "  提示: 未找到 $SRC_MEAL，跳过餐饮资源同步"
 fi
 
+# ---- 3.2 同步视频资源 ----
+# 测试视频随安装下发到 video_server 扫描目录，首次部署即可见列表。
+# cp -n 不覆盖服务器上已有的视频（重新安装时保留运营上传的内容）。
+SRC_VIDEOS="$PROJECT_ROOT/res/videos"
+if [ -d "$SRC_VIDEOS" ] && ls "$SRC_VIDEOS"/*.mp4 >/dev/null 2>&1; then
+  echo "==> 同步视频资源 -> $ROOT/res/videos/"
+  mkdir -p "$ROOT/res/videos"
+  cp -n "$SRC_VIDEOS"/*.mp4 "$ROOT/res/videos/"
+else
+  echo "  提示: 未找到 $SRC_VIDEOS/*.mp4，跳过视频资源同步"
+fi
+
 # ---- 4. 装主服务二进制 ----
 echo "==> 安装主服务 -> $ROOT/bin/main_server"
 install -m 0755 "$BIN_SRC" "$ROOT/bin/main_server"
@@ -231,7 +243,7 @@ After=network.target main_server.service
 
 [Service]
 User=$EVWANG_USER
-ExecStart=$ROOT/bin/video_server --data-root $ROOT --jwt-secret $(grep '^jwt_secret' $ROOT/config/config.conf | cut -d= -f2 | xargs) --videos-dir $ROOT/res/files/videos
+ExecStart=$ROOT/bin/video_server --data-root $ROOT --jwt-secret $(grep '^jwt_secret' $ROOT/config/config.conf | cut -d= -f2 | xargs) --videos-dir $ROOT/res/videos
 Restart=always
 RestartSec=3
 

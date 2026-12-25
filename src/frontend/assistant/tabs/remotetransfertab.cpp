@@ -1,4 +1,5 @@
 #include "remotetransfertab.h"
+#include "common/sshclient.h"
 
 #include <QTimer>
 #include <QHBoxLayout>
@@ -18,8 +19,6 @@
 #include <QInputDialog>
 #include <QDir>
 #include <QCoreApplication>
-
-static const char *kHostKey = "ssh-ed25519 255 SHA256:XmoE2qZgzEpyZRZ7k+AwYE9R0yTR2Rb/2yatyVZdpVc";
 
 RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     : QWidget(parent)
@@ -114,13 +113,11 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
         "QPushButton:disabled{color:#484f58;background:#21262d;border-color:#30363d;}");
     localPathRow->addWidget(m_localUpBtn);
 
-    m_localBreadcrumb = new QLabel();
-    m_localBreadcrumb->setTextFormat(Qt::RichText);
-    m_localBreadcrumb->setStyleSheet(
-        "color:#8b949e;background:#161b22;border:1px solid #30363d;padding:4px 8px;border-radius:4px;font-size:12px;");
-    m_localBreadcrumb->setCursor(Qt::PointingHandCursor);
-    m_localBreadcrumb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    localPathRow->addWidget(m_localBreadcrumb, 1);
+    m_localPathEdit = new QLineEdit(QDir::homePath());
+    m_localPathEdit->setPlaceholderText("输入本地完整路径后回车跳转");
+    m_localPathEdit->setStyleSheet("QLineEdit{color:#cfd6df;background:#23272e;"
+        "border:1px solid #4a90d9;padding:4px 8px;border-radius:4px;}");
+    localPathRow->addWidget(m_localPathEdit, 1);
 
     m_localJumpBtn = new QPushButton();
     m_localJumpBtn->setIcon(st->standardIcon(QStyle::SP_BrowserReload));
@@ -141,9 +138,15 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     m_localView->setModel(m_localModel);
     m_localView->setRootIndex(m_localModel->index(QDir::homePath()));
     m_localView->header()->setSectionResizeMode(QHeaderView::Interactive);
+    m_localView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_localView->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_localView->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_localView->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_localView->setContextMenuPolicy(Qt::CustomContextMenu);
     m_localView->setStyleSheet(
         "QTreeView{color:#cfd6df;background:#1c1f24;border:1px solid #3a4149;}"
-        "QTreeView::item{padding:2px 4px;}");
+        "QTreeView::item{padding:2px 4px;}"
+        "QTreeView::item:selected{background:#4a90d9;color:white;}");
     localLayout->addWidget(m_localView);
     splitter->addWidget(localBox);
     localBox->setMinimumWidth(220);
@@ -195,13 +198,11 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
         "QPushButton:disabled{color:#484f58;background:#21262d;border-color:#30363d;}");
     remotePathRow->addWidget(m_upBtn);
 
-    m_remoteBreadcrumb = new QLabel();
-    m_remoteBreadcrumb->setTextFormat(Qt::RichText);
-    m_remoteBreadcrumb->setStyleSheet(
-        "color:#8b949e;background:#161b22;border:1px solid #30363d;padding:4px 8px;border-radius:4px;font-size:12px;");
-    m_remoteBreadcrumb->setCursor(Qt::PointingHandCursor);
-    m_remoteBreadcrumb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    remotePathRow->addWidget(m_remoteBreadcrumb, 1);
+    m_remotePath = new QLineEdit("/");
+    m_remotePath->setPlaceholderText("输入远程完整路径后回车跳转");
+    m_remotePath->setStyleSheet("QLineEdit{color:#cfd6df;background:#23272e;"
+        "border:1px solid #4a90d9;padding:4px 8px;border-radius:4px;}");
+    remotePathRow->addWidget(m_remotePath, 1);
 
     auto *refreshBtn = new QPushButton();
     refreshBtn->setIcon(st->standardIcon(QStyle::SP_BrowserReload));
@@ -214,21 +215,19 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     remotePathRow->addWidget(refreshBtn);
     remoteLayout->addLayout(remotePathRow);
 
-    m_remotePath = new QLineEdit("/");
-    m_remotePath->setVisible(false);
-    m_remotePath->setPlaceholderText("输入远程完整路径后回车跳转");
-    m_remotePath->setStyleSheet("QLineEdit{color:#cfd6df;background:#23272e;"
-        "border:1px solid #4a90d9;padding:4px 8px;border-radius:4px;}");
-    remoteLayout->addWidget(m_remotePath);
-
     m_remoteView = new QTreeWidget();
-    m_remoteView->setHeaderLabels({"名称", "类型", "大小"});
+    m_remoteView->setHeaderLabels({"名称", "类型", "大小", "修改时间"});
     m_remoteView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_remoteView->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_remoteView->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_remoteView->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
     m_remoteView->setRootIsDecorated(true);
     m_remoteView->setIconSize(QSize(16, 16));
+    m_remoteView->setContextMenuPolicy(Qt::CustomContextMenu);
     m_remoteView->setStyleSheet(
         "QTreeWidget{color:#cfd6df;background:#1c1f24;border:1px solid #3a4149;}"
-        "QTreeWidget::item{padding:2px 4px;}");
+        "QTreeWidget::item{padding:2px 4px;}"
+        "QTreeWidget::item:selected{background:#4a90d9;color:white;}");
     remoteLayout->addWidget(m_remoteView);
     splitter->addWidget(remoteBox);
     remoteBox->setMinimumWidth(220);
@@ -259,6 +258,13 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     logLay->addWidget(m_output, 1);
     rightLayout->addWidget(logBox, 1);
 
+    m_statusBar = new QLabel("就绪");
+    m_statusBar->setFixedHeight(22);
+    m_statusBar->setStyleSheet(
+        "color:#8b949e;background:#161b22;border-top:1px solid #30363d;"
+        "padding:2px 8px;font-size:11px;");
+    rightLayout->addWidget(m_statusBar);
+
     auto *outerSplitter = new QSplitter(Qt::Horizontal);
     outerSplitter->addWidget(leftPanel);
     outerSplitter->addWidget(rightPanel);
@@ -281,10 +287,6 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     connect(refreshBtn, &QPushButton::clicked, this, &RemoteTransferTab::refreshRemote);
     connect(m_remotePath, &QLineEdit::returnPressed, this, &RemoteTransferTab::refreshRemote);
     connect(m_upBtn, &QPushButton::clicked, this, &RemoteTransferTab::goRemoteUp);
-    connect(m_remoteBreadcrumb, &QLabel::linkActivated, this, [this](const QString &href) {
-        m_remotePath->setText(href);
-        refreshRemote();
-    });
     connect(m_localView, &QTreeView::doubleClicked,
             this, &RemoteTransferTab::onLocalDoubleClicked);
     connect(m_remoteView, &QTreeWidget::itemDoubleClicked,
@@ -292,19 +294,23 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     connect(m_uploadBtn, &QPushButton::clicked, this, &RemoteTransferTab::uploadSelected);
     connect(m_downloadBtn, &QPushButton::clicked, this, &RemoteTransferTab::downloadSelected);
 
+    connect(m_remoteView, &QTreeWidget::customContextMenuRequested,
+            this, &RemoteTransferTab::onRemoteContextMenu);
+    connect(m_localView, &QTreeView::customContextMenuRequested,
+            this, &RemoteTransferTab::onLocalContextMenu);
+    connect(m_localView, &QTreeView::clicked,
+            this, [this](const QModelIndex &idx) {
+                if (!idx.isValid()) return;
+                const QString path = m_localModel->filePath(idx);
+                if (m_statusBar) m_statusBar->setText(QString("本地: %1").arg(path));
+            });
+
     connect(m_localUpBtn, &QPushButton::clicked, this, [this]() {
         QModelIndex idx = m_localView->rootIndex();
         if (idx.parent().isValid()) {
             m_localView->setRootIndex(idx.parent());
-            updateLocalBreadcrumb(m_localModel->filePath(idx.parent()));
-        }
-    });
-    connect(m_localBreadcrumb, &QLabel::linkActivated, this, [this](const QString &href) {
-        QDir d(href);
-        QModelIndex idx = m_localModel->index(d.absolutePath());
-        if (idx.isValid()) {
-            m_localView->setRootIndex(idx);
-            updateLocalBreadcrumb(d.absolutePath());
+            const QString parentPath = m_localModel->filePath(idx.parent());
+            m_localPathEdit->setText(parentPath);
         }
     });
     connect(m_localJumpBtn, &QPushButton::clicked, this, [this]() {
@@ -313,6 +319,18 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
         m_localModel->setRootPath(path);
         m_localView->setRootIndex(m_localModel->index(path));
         appendText("[刷新] 本地目录已更新\n");
+    });
+
+    connect(m_localPathEdit, &QLineEdit::returnPressed, this, [this]() {
+        QString path = m_localPathEdit->text().trimmed();
+        if (path.isEmpty()) return;
+        QModelIndex idx = m_localModel->index(path);
+        if (idx.isValid()) {
+            m_localView->setRootIndex(idx);
+            m_localPathEdit->setText(path);
+        } else {
+            appendText(QString("[无效路径] %1\n").arg(path));
+        }
     });
 
     connect(m_process, &QProcess::readyReadStandardOutput, this, &RemoteTransferTab::onReadyRead);
@@ -326,8 +344,8 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
                        .arg(int(err)));
     });
 
-    updateLocalBreadcrumb(QDir::homePath());
-    updateBreadcrumb("/");
+    m_localPathEdit->setText(QDir::homePath());
+    m_remotePath->setText("/");
 
     loadRecords();
     refreshRecordList();
@@ -385,23 +403,17 @@ void RemoteTransferTab::enterEmbeddedMode()
         m_connBox->hide();
 }
 
-static QString plinkExe() { return QCoreApplication::applicationDirPath() + "/plink.exe"; }
-static QString pscpExe()  { return QCoreApplication::applicationDirPath() + "/pscp.exe"; }
+static const SshClient::Client &sshClient()
+{
+    static SshClient::Client c = SshClient::detect();
+    return c;
+}
 
 static QStringList baseSshArgs(const QString &user, const QString &host, int port,
-                               const QString &pass, const QString &keyFile)
+                              const QString &pass, const QString &keyFile)
 {
-    QStringList args;
-    args << "-ssh" << "-P" << QString::number(port)
-         << "-no-antispoof"
-         << "-hostkey" << kHostKey;
-    if (!pass.isEmpty()) {
-        args << "-pw" << pass;
-    } else if (!keyFile.isEmpty()) {
-        args << "-i" << keyFile;
-    }
-    args << user + "@" + host;
-    return args;
+    QStringList args = SshClient::sshArgs(sshClient(), user, host, port, keyFile, /*tty=*/false);
+    return SshClient::appendPlinkPassword(sshClient(), args, pass);
 }
 
 void RemoteTransferTab::refreshRemote()
@@ -420,12 +432,17 @@ void RemoteTransferTab::refreshRemote()
     const QString path = m_remotePath->text().trimmed();
     m_pendingRemotePath = path;
     m_buffer.clear();
+    m_op = Op::ListDir;
 
     QStringList args = baseSshArgs(user, host, m_portBox->value(),
                                    m_passEdit->text(), m_keyFile);
     args << "ls" << "-la" << path;
 
-    m_process->start(plinkExe(), args);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    m_process->setProcessEnvironment(env);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+    m_process->start(sshClient().sshExe, args);
 }
 
 void RemoteTransferTab::goRemoteUp()
@@ -448,7 +465,7 @@ void RemoteTransferTab::onLocalDoubleClicked(const QModelIndex &idx)
     const QFileInfo fi(path);
     if (fi.isDir()) {
         m_localView->setRootIndex(idx);
-        updateLocalBreadcrumb(path);
+        m_localPathEdit->setText(path);
         m_localView->header()->setSectionResizeMode(QHeaderView::Interactive);
     }
 }
@@ -484,25 +501,25 @@ void RemoteTransferTab::uploadSelected()
     const QString localName = m_localModel->fileName(idx);
     const bool isDir = m_localModel->isDir(idx);
     const QString remoteDir = m_remotePath->text().trimmed();
+    const QString user = m_userEdit->text().trimmed();
+    const QString host = m_hostEdit->text().trimmed();
 
     appendText(QString("上传: %1%2 → %3\n")
                    .arg(localName, isDir ? "/" : "", remoteDir));
+    m_op = Op::Upload;
+    m_buffer.clear();
 
-    QStringList args;
-    args << "-P" << QString::number(m_portBox->value())
-         << "-no-antispoof"
-         << "-hostkey" << kHostKey;
-    if (!m_passEdit->text().isEmpty()) {
-        args << "-pw" << m_passEdit->text();
-    } else if (!m_keyFile.isEmpty()) {
-        args << "-i" << m_keyFile;
-    }
-    if (isDir) args << "-r";
-    args << localPath;
-    args << targetSpec() + ":" + remoteDir + "/";
+    QStringList args = SshClient::scpArgs(
+        sshClient(), user, host, m_portBox->value(), m_keyFile,
+        localPath, remoteDir + "/", isDir, /*isUpload=*/true);
+    args = SshClient::appendPlinkPassword(sshClient(), args, m_passEdit->text());
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    m_process->setProcessEnvironment(env);
 
     m_process->setProcessChannelMode(QProcess::MergedChannels);
-    m_process->start(pscpExe(), args);
+    m_process->start(sshClient().scpExe.isEmpty() ? sshClient().sshExe : sshClient().scpExe, args);
 }
 
 void RemoteTransferTab::downloadSelected()
@@ -519,34 +536,39 @@ void RemoteTransferTab::downloadSelected()
     const bool isDir = (item->text(1) == "目录");
     const QString remoteName = item->text(0);
     const QString localDir = m_localModel->filePath(m_localView->rootIndex());
+    const QString user = m_userEdit->text().trimmed();
+    const QString host = m_hostEdit->text().trimmed();
 
     appendText(QString("下载: %1%2 → %3\n")
                    .arg(remoteName, isDir ? "/" : "", localDir));
+    m_op = Op::Download;
+    m_buffer.clear();
 
     const QString remoteAbs = m_remotePath->text().trimmed()
             + (m_remotePath->text().endsWith('/') ? "" : "/")
             + remoteName;
 
-    QStringList args;
-    args << "-P" << QString::number(m_portBox->value())
-         << "-no-antispoof"
-         << "-hostkey" << kHostKey;
-    if (!m_passEdit->text().isEmpty()) {
-        args << "-pw" << m_passEdit->text();
-    } else if (!m_keyFile.isEmpty()) {
-        args << "-i" << m_keyFile;
-    }
-    if (isDir) args << "-r";
-    args << targetSpec() + ":" + remoteAbs;
-    args << localDir;
+    QStringList args = SshClient::scpArgs(
+        sshClient(), user, host, m_portBox->value(), m_keyFile,
+        localDir, remoteAbs, isDir, /*isUpload=*/false);
+    args = SshClient::appendPlinkPassword(sshClient(), args, m_passEdit->text());
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    m_process->setProcessEnvironment(env);
 
     m_process->setProcessChannelMode(QProcess::MergedChannels);
-    m_process->start(pscpExe(), args);
+    m_process->start(sshClient().scpExe.isEmpty() ? sshClient().sshExe : sshClient().scpExe, args);
 }
 
 void RemoteTransferTab::onReadyRead()
 {
-    m_buffer += m_process->readAll();
+    QByteArray data = m_process->readAllStandardOutput();
+    if (m_op == Op::Upload || m_op == Op::Download) {
+        appendText(QString::fromUtf8(data));
+    } else {
+        m_buffer += data;
+    }
 }
 
 void RemoteTransferTab::parseRemoteListing(const QString &text)
@@ -577,7 +599,11 @@ void RemoteTransferTab::parseRemoteListing(const QString &text)
             if (parts.size() >= 5)
                 size = parts[4];
 
-            auto *item = new QTreeWidgetItem({name, isDir ? "目录" : "文件", size});
+            QString time;
+            if (parts.size() >= 8)
+                time = QString("%1 %2 %3").arg(parts[5], parts[6], parts[7]);
+
+            auto *item = new QTreeWidgetItem({name, isDir ? "目录" : "文件", size, time});
             item->setIcon(0, isDir ? dirIcon : fileIcon);
             if (isDir) {
                 QFont f = item->font(0);
@@ -588,93 +614,51 @@ void RemoteTransferTab::parseRemoteListing(const QString &text)
         }
     }
 
-    updateBreadcrumb(m_pendingRemotePath);
-}
-
-void RemoteTransferTab::updateBreadcrumb(const QString &path)
-{
-    QString p = path;
-    if (p.isEmpty()) p = "/";
-
-    QStringList segments;
-    if (p == "/") {
-        segments << "/";
-    } else {
-        segments << "/";
-        QStringList parts = p.split('/', Qt::SkipEmptyParts);
-        for (int i = 0; i < parts.size(); ++i) {
-            QString seg = parts[i];
-            QString partialPath = "/" + parts.mid(0, i + 1).join("/");
-            segments << QString("<a href='%1' style='color:#58a6ff;text-decoration:none;'>%2</a>").arg(partialPath, seg);
-        }
-    }
-
-    QString html = segments.join(" <span style='color:#484f58;'>›</span> ");
-    m_remoteBreadcrumb->setText(html);
-}
-
-void RemoteTransferTab::updateLocalBreadcrumb(const QString &path)
-{
-    QString p = QDir::toNativeSeparators(path);
-    if (p.isEmpty()) p = QDir::homePath();
-
-    QStringList segments;
-    QDir d(p);
-    QString absPath = d.absolutePath();
-
-    QFileInfo fi(absPath);
-    QStringList parts;
-    if (absPath.length() >= 2 && absPath[1] == ':') {
-        QString root = absPath.left(2) + "\\";
-        segments << QString("<a href='%1' style='color:#58a6ff;text-decoration:none;'>%1</a>").arg(root);
-        QString rel = absPath.mid(2);
-        parts = rel.split(QRegularExpression("[\\\\/]"), Qt::SkipEmptyParts);
-    } else {
-        segments << QString("<a href='/' style='color:#58a6ff;text-decoration:none;'>/</a>");
-        parts = absPath.split(QRegularExpression("[\\\\/]"), Qt::SkipEmptyParts);
-    }
-
-    QString accumulated = (segments.size() == 1)
-        ? QDir::fromNativeSeparators(segments.first().split("href='")[1].split("'")[0])
-        : QString();
-
-    for (const QString &seg : parts) {
-        if (accumulated.isEmpty()) {
-            if (segments.first().contains(':')) {
-                accumulated = QDir::fromNativeSeparators(segments.first().split("href='")[1].split("'")[0]) + seg;
-            } else {
-                accumulated = "/" + seg;
-            }
-        } else {
-            accumulated += "/" + seg;
-        }
-        segments << QString("<a href='%1' style='color:#58a6ff;text-decoration:none;'>%2</a>").arg(accumulated, seg);
-    }
-
-    QString html = segments.join(" <span style='color:#484f58;'>›</span> ");
-    m_localBreadcrumb->setText(html);
+    m_remotePath->setText(m_pendingRemotePath);
 }
 
 void RemoteTransferTab::onProcessFinished(int code, QProcess::ExitStatus status)
 {
-    Q_UNUSED(code);
-    Q_UNUSED(status);
+    const QString text = QString::fromUtf8(m_buffer).trimmed();
 
-    if (!m_buffer.isEmpty()) {
-        const QString text = QString::fromUtf8(m_buffer);
-        if (text.contains("total ") || text.contains("\n-") || text.contains("\nd")) {
-            parseRemoteListing(text);
-        } else if (text.contains("Permission denied", Qt::CaseInsensitive)) {
-            parseRemoteListing("");
-            appendText("⛔ 无权限访问 " + m_pendingRemotePath + "\n");
-            appendText("  建议: 1) 检查目录权限 2) 用 SSH 终端执行: sudo chmod o+rx " + m_pendingRemotePath + "\n");
-        } else if (!text.trimmed().isEmpty()) {
-            appendText(text.trimmed() + "\n");
+    if (m_op == Op::Upload || m_op == Op::Download) {
+        if (code == 0) {
+            appendText(QString("✓ %1完成\n").arg(m_op == Op::Upload ? "上传" : "下载"));
+            QTimer::singleShot(300, this, &RemoteTransferTab::refreshRemote);
+        } else {
+            appendText(QString("✗ %1失败 (exit=%2)\n").arg(m_op == Op::Upload ? "上传" : "下载").arg(code));
+            if (!text.isEmpty())
+                appendText("  " + text + "\n");
         }
+    } else if (m_op == Op::RmCmd || m_op == Op::MvCmd || m_op == Op::MkdirCmd) {
+        if (code == 0) {
+            appendText(QString("✓ %1完成\n").arg(m_pendingDesc));
+            QTimer::singleShot(200, this, &RemoteTransferTab::refreshRemote);
+        } else {
+            appendText(QString("✗ %1失败 (exit=%2)\n").arg(m_pendingDesc).arg(code));
+            if (!text.isEmpty())
+                appendText("  " + text + "\n");
+        }
+    } else if (code == 0 && (text.contains("total ") || text.contains("\n-") || text.contains("\nd"))) {
+        parseRemoteListing(text);
+        appendText(QString("✓ 已加载 %1 (%2 字节输出)\n")
+                       .arg(m_pendingRemotePath).arg(text.size()));
+    } else if (text.contains("Permission denied", Qt::CaseInsensitive)) {
+        parseRemoteListing("");
+        appendText("⛔ 认证失败 " + m_pendingRemotePath + "\n");
+        appendText("  " + text + "\n");
+    } else if (code != 0) {
+        appendText(QString("✗ 失败 (exit=%1)\n").arg(code));
+        if (!text.isEmpty())
+            appendText("  " + text + "\n");
+    } else if (!text.isEmpty()) {
+        appendText(text + "\n");
+    } else {
+        appendText("(无输出)\n");
     }
 
     m_buffer.clear();
-    appendText("[完成]\n");
+    m_op = Op::None;
 }
 
 void RemoteTransferTab::appendText(const QString &text)
@@ -778,4 +762,155 @@ void RemoteTransferTab::removeCurrentRecord()
     }
     s.sync();
     refreshRecordList();
+}
+
+QString RemoteTransferTab::remoteAbsPath(const QString &name) const
+{
+    const QString base = m_remotePath->text().trimmed();
+    return base + (base.endsWith('/') ? "" : "/") + name;
+}
+
+void RemoteTransferTab::runRemoteCmd(const QStringList &args, const QString &desc)
+{
+    if (m_process->state() != QProcess::NotRunning) {
+        appendText("当前有任务在运行，请等待完成。\n");
+        return;
+    }
+    const QString user = m_userEdit->text().trimmed();
+    const QString host = m_hostEdit->text().trimmed();
+    m_pendingDesc = desc;
+    m_buffer.clear();
+
+    QStringList sshArgs = baseSshArgs(user, host, m_portBox->value(),
+                                      m_passEdit->text(), m_keyFile);
+    sshArgs << args;
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    m_process->setProcessEnvironment(env);
+    m_process->setProcessChannelMode(QProcess::MergedChannels);
+    appendText(QString("%1 ...\n").arg(desc));
+    m_process->start(sshClient().sshExe, sshArgs);
+}
+
+void RemoteTransferTab::onRemoteContextMenu(const QPoint &pos)
+{
+    QTreeWidgetItem *item = m_remoteView->itemAt(pos);
+    QMenu menu(this);
+
+    QAction *actDownload = nullptr;
+    QAction *actRename = nullptr;
+    QAction *actDelete = nullptr;
+
+    if (item) {
+        actDownload = menu.addAction("下载到本地");
+        menu.addSeparator();
+        actRename = menu.addAction("重命名");
+        actDelete = menu.addAction("删除");
+        menu.addSeparator();
+    }
+
+    QAction *actNewFolder = menu.addAction("新建文件夹");
+    QAction *actRefresh = menu.addAction("刷新");
+
+    QAction *chosen = menu.exec(m_remoteView->viewport()->mapToGlobal(pos));
+    if (!chosen) return;
+
+    if (chosen == actDownload) {
+        downloadSelected();
+    } else if (chosen == actRename) {
+        renameRemoteItem();
+    } else if (chosen == actDelete) {
+        deleteRemoteItem();
+    } else if (chosen == actNewFolder) {
+        newRemoteFolder();
+    } else if (chosen == actRefresh) {
+        refreshRemote();
+    }
+}
+
+void RemoteTransferTab::onLocalContextMenu(const QPoint &pos)
+{
+    QModelIndex idx = m_localView->indexAt(pos);
+    QMenu menu(this);
+
+    QAction *actUpload = nullptr;
+    if (idx.isValid()) {
+        actUpload = menu.addAction("上传到远程");
+        menu.addSeparator();
+    }
+    QAction *actRefresh = menu.addAction("刷新");
+
+    QAction *chosen = menu.exec(m_localView->viewport()->mapToGlobal(pos));
+    if (!chosen) return;
+
+    if (chosen == actUpload) {
+        uploadSelected();
+    } else if (chosen == actRefresh) {
+        m_localJumpBtn->click();
+    }
+}
+
+void RemoteTransferTab::newRemoteFolder()
+{
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, "新建文件夹",
+        "文件夹名称:", QLineEdit::Normal, "new_folder", &ok);
+    if (!ok || name.trimmed().isEmpty()) return;
+
+    const QString abs = remoteAbsPath(name.trimmed());
+    runRemoteCmd({"mkdir", "-p", abs}, QString("新建文件夹 %1").arg(name));
+    m_op = Op::MkdirCmd;
+}
+
+void RemoteTransferTab::deleteRemoteItem()
+{
+    QTreeWidgetItem *item = m_remoteView->currentItem();
+    if (!item) return;
+    const QString name = item->text(0);
+    const bool isDir = (item->text(1) == "目录");
+
+    auto ret = QMessageBox::question(this, "确认删除",
+        QString("确定删除 %1 '%2' 吗？").arg(isDir ? "文件夹" : "文件", name),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (ret != QMessageBox::Yes) return;
+
+    const QString abs = remoteAbsPath(name);
+    runRemoteCmd(isDir ? QStringList() << "rm" << "-rf" << abs
+                       : QStringList() << "rm" << "-f" << abs,
+                 QString("删除 %1").arg(name));
+    m_op = Op::RmCmd;
+}
+
+void RemoteTransferTab::renameRemoteItem()
+{
+    QTreeWidgetItem *item = m_remoteView->currentItem();
+    if (!item) return;
+    const QString oldName = item->text(0);
+
+    bool ok = false;
+    const QString newName = QInputDialog::getText(this, "重命名",
+        "新名称:", QLineEdit::Normal, oldName, &ok);
+    if (!ok || newName.trimmed().isEmpty() || newName == oldName) return;
+
+    const QString oldAbs = remoteAbsPath(oldName);
+    const QString newAbs = remoteAbsPath(newName.trimmed());
+    runRemoteCmd({"mv", oldAbs, newAbs},
+                 QString("重命名 %1 → %2").arg(oldName, newName));
+    m_op = Op::MvCmd;
+}
+
+void RemoteTransferTab::onRemoteSelectionChanged()
+{
+    if (!m_remoteView || !m_statusBar || !m_remotePath) return;
+    QTreeWidgetItem *item = m_remoteView->currentItem();
+    if (!item) {
+        m_statusBar->setText(QString("远程目录: %1").arg(m_remotePath->text()));
+        return;
+    }
+    const QString name = item->text(0);
+    const QString type = item->text(1);
+    const QString size = item->text(2);
+    m_statusBar->setText(QString("选中: %1  [%2]  %3  %4")
+        .arg(name, type, size, remoteAbsPath(name)));
 }

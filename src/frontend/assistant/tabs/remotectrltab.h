@@ -10,9 +10,14 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QWheelEvent>
+#include <QScrollBar>
 
 class IPty;
 class ANSIParser;
+class QPainter;
+class QMouseEvent;
+class QFocusEvent;
+class QPaintEvent;
 
 struct SshConnectionRecord {
     QString host;
@@ -22,21 +27,45 @@ struct SshConnectionRecord {
     QString keyFile;
 };
 
-class TermScreen : public QTextEdit
+class TermScreen : public QWidget
 {
     Q_OBJECT
 public:
-    explicit TermScreen(QWidget *parent = nullptr)
-        : QTextEdit(parent) {}
+    explicit TermScreen(QWidget *parent = nullptr);
 
     void setPty(IPty *pty) { m_pty = pty; }
+    void setParser(ANSIParser *parser) { m_parser = parser; }
+    void scheduleFlush();
+    void setTermFont(const QFont &font);
+    QFont termFont() const { return m_font; }
+    void recalcGeometry();
+    int cols() const { return m_cols; }
+    int rows() const { return m_rows; }
+
+    int charWidth() const;
+    int lineHeight() const;
+
+signals:
+    void geometryChanged(int cols, int rows);
 
 protected:
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *e) override;
-    void wheelEvent(QWheelEvent *e) override { e->accept(); }
+    void wheelEvent(QWheelEvent *e) override;
+    void mousePressEvent(QMouseEvent *e) override;
+    void mouseMoveEvent(QMouseEvent *e) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void focusInEvent(QFocusEvent *e) override;
 
 private:
     IPty *m_pty = nullptr;
+    ANSIParser *m_parser = nullptr;
+    QFont m_font;
+    bool m_flushPending = false;
+    QTimer *m_flushTimer = nullptr;
+    int m_cols = 80;
+    int m_rows = 24;
 };
 
 class RemoteCtrlTab : public QWidget
@@ -55,6 +84,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:
     void connectRemote();
@@ -74,6 +104,7 @@ private:
     void refreshRecordList();
     int computeCols() const;
     int computeRows() const;
+    void scheduleRender();
 
     IPty *m_pty = nullptr;
     ANSIParser *m_parser = nullptr;
@@ -101,8 +132,11 @@ private:
     int m_cols = 80;
     bool m_processStopped = false;
     bool m_sentHostkey = false;
+    bool m_passwordSent = false;
     QString m_pendingPassword;
     QByteArray m_detectBuf;
+    bool m_renderPending = false;
+    class QTimer *m_renderTimer = nullptr;
 };
 
 #endif // REMOTECTRLTAB_H

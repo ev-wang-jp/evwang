@@ -1,85 +1,97 @@
 # 获客查询 Agent（leadapp）
 
-Python FastAPI Web 应用，多平台获客线索抓取：B站官方 API + 抖音/快手/小红书 Playwright 浏览器自动化。
+Python **tkinter 桌面 GUI** 应用，多平台获客线索抓取：B站官方 API + 抖音/快手/小红书 Playwright 浏览器自动化。
+后端鉴权、用量扣减、AI 线索提取全部走主服务 `main_server` 透传，本地不持有任何密钥。
 
 ## 技术栈
 
-- **Web 框架**: FastAPI 0.115 + Uvicorn
-- **模板**: Jinja2（服务端渲染，无前端构建）
-- **HTTP 客户端**: aiohttp（B站官方 API 调用）
+- **GUI**: tkinter（标准库，无额外 GUI 框架）
+- **HTTP 客户端**: aiohttp（异步调主服务 API）
 - **浏览器自动化**: Playwright（抖音/快手/小红书 SPA 渲染 + 扫码登录）
-- **数据存储**: 内存字典（任务状态），cookie 存本地 `cookies/` 文件
+- **任务状态**: 内存字典（重启丢失），cookie 存本地 `cookies/` 文件
+
+> 旧的 Electron 打包产物 `dist_electron/` 为历史残留，已不参与构建；
+> 当前源码为纯 Python tkinter 工程，无需 `npm build` / 前端模板。
 
 ## 目录结构
 
 ```
 src/frontend/leadapp/
-├── app.py              FastAPI 主入口（路由 + 会话 + 后端鉴权/用量占位）
+├── app.py              tkinter GUI 主入口（登录页 + 主界面 + 后端调用）
 ├── crawler.py          爬虫核心（B站 WBI 签名 + Playwright 浏览器 + 扫码登录）
-├── requirements.txt    Python 依赖
-├── templates/          Jinja2 模板（login/index/progress/result）
-├── static/style.css     前端样式
-└── cookies/            各平台登录 cookie（首次扫码后自动生成）
+├── cookies/            各平台登录 cookie（首次扫码后自动生成，不入库）
+└── dist_electron/      旧 Electron 打包残留（已废弃，可忽略）
 ```
-
-> 旧的 Electron 打包产物（`dist_electron/`）已废弃，源码侧为纯 FastAPI 工程。
 
 ## 功能流程
 
-1. **登录页**：手机号 + 验证码。当前为 mock 占位，后端鉴权服务就绪后由 `LEADAPP_BACKEND` 环境变量接入真实校验
-2. **平台状态**：主页顶部展示各平台登录状态，未登录/token 失效的平台用黄色高亮提示，并提供「扫码登录」按钮
-3. **扫码登录**：点击按钮弹出有头浏览器，用户手动扫码；检测到登录成功 cookie 后自动存 `cookies/{platform}.json`
-4. **创建任务**：输入关键词、选择平台（逗号分隔）、自定义命中意向词（每行一个）、单帖评论上限
-5. **用量校验**：每次点击"开始获取"先经后端用量子服务（首次免费、后续收费），不通过则拦截、不进入抓取
-6. **进度页**：3 秒轮询 `/api/tasks/{id}/status`，进度条动画，完成后自动跳转结果页
-7. **结果页**：展示所有命中意向词的评论，每条可点击原帖链接
+1. **登录页**：手机号 + 短信验证码。验证码经主服务 `POST /api/v1/sms/send` 发送，
+   沙箱模式下返回 `mock_code`；登录走 `POST /api/v1/auth/login`（手机号 + sms_code）。
+2. **主界面**：左侧控制面板（关键词 / 命中意向词 / 平台勾选 / 单帖评论上限），
+   右侧上方运行日志（滚动）、下方线索表格（用户 / 联系方式 / 内容）。
+3. **用量校验**：点「开始抓取」先 `POST /api/v1/leadgen/quota/consume` 扣减用量，
+   不通过则拦截、不进入抓取。
+4. **抓取执行**：
+   - B站：直接调官方 API（WBI 签名），无需浏览器；
+   - 抖音/快手/小红书：Playwright Chromium headless 渲染，逐视频进详情页抓评论。
+5. **AI 线索提取**：抓取完成后调 `POST /api/v1/llm/chat`（source=leadapp，走 llm_server 网关，
+   密钥只存服务端），由 DeepSeek 从命中评论中提取结构化线索（user/contact/content），
+   填入右侧表格。
 
-## 后端对接（占位，待实现）
+## 后端对接（已实现）
 
-通过环境变量切换后端服务地址：
+后端地址经环境变量切换：
 
 ```bash
-# 本地 mock 模式（默认，任意验证码/免费放行）
+# 生产（默认）
+set LEADAPP_BACKEND=http://evwang.top
 python app.py
 
-# 对接后端
-set LEADAPP_BACKEND=http://127.0.0.1:9000
+# 本地开发
+set LEADAPP_BACKEND=http://127.0.0.1:8080
 python app.py
 ```
 
-| 占位函数 | 位置 | 计划对接接口 | 职责 |
+| 函数 | 位置 | 对接接口 | 职责 |
 |---|---|---|---|
-| `backend_login()` | `app.py` | `POST {BACKEND_URL}/auth/login` | 手机号+验证码鉴权，返回 token |
-| `backend_consume()` | `app.py` | `POST {BACKEND_URL}/quota/consume` | 每次抓取前扣减用量，首次免费、后续收费 |
+| `backend_send_sms()` | `app.py` | `POST {BACKEND_URL}/api/v1/sms/send` | 发送短信验证码，沙箱返回 mock_code |
+| `backend_login()` | `app.py` | `POST {BACKEND_URL}/api/v1/auth/login` | 手机号 + 短信验证码登录，返回 access_token |
+| `backend_consume()` | `app.py` | `POST {BACKEND_URL}/api/v1/leadgen/quota/consume` | 每次抓取前扣减用量 |
+| `analyze_leads_with_deepseek()` | `app.py` | `POST {BACKEND_URL}/api/v1/llm/chat` | DeepSeek 从评论提取结构化线索表格 |
+
+> `source=leadapp` 标识传给 llm_server，已在 lead_server 付过抓取额度的用户此处免费。
 
 ## 爬虫实现
 
 ### B站（bilibili）
 - 直接调用官方 API，无需浏览器、无需扫码（匿名 WBI 签名）
-- WBI 签名：从 `nav` 接口获取 img_url + sub_url，按 MIXIN_KEY_ENC_TAB 重排生成 mixin_key，缓存 1 小时
+- WBI 签名：从 `nav` 接口获取 img_url + sub_url，按 MIXIN_KEY_ENC_TAB 重排生成 mixin_key
 - 搜索接口：`/x/web-interface/search/type`（按 bvid 取前 5 个视频）
 - 评论接口：`/x/v2/reply/wbi/main`（按热度排序，取前 N 条）
 
 ### 抖音/快手/小红书
 - 抓取：Playwright Chromium **headless** 渲染
-- 登录：Playwright Chromium **headful** 扫码，按标志 cookie（抖音 `sessionid` / 快手 `userId` / 小红书 `web_session`）判定成功
+- 登录：Playwright Chromium **headful** 扫码，按标志 cookie 判定成功
 - 全局浏览器单例，每个平台用独立 context + 本地 cookie
-- 搜索页等 `networkidle` 后滚动加载，逐个视频进详情页抓评论
 - 选择器按 class 模糊匹配（`[class*="comment"]`），适配页面结构变化
+
+### 意向分级
+- 命中强意向词（多少钱 / 价格 / 怎么联系 / 怎么买 / 购买 / 报价 / 费用 / 链接 / 哪里买 / 怎么获取 / 如何购买）为 **hot**
+- 其余命中意向词为 **warm**
 
 ## 本地运行
 
 ```bash
 cd src/frontend/leadapp
-pip install -r requirements.txt
+pip install aiohttp playwright
 playwright install chromium   # 首次需安装浏览器内核
 python app.py
-# 浏览器打开 http://127.0.0.1:8000
+# 弹出 tkinter 窗口（880x680），无需浏览器
 ```
 
 ## 已知限制
 
 - Python 3.14 暂不支持 Playwright（greenlet 无预编译包），需 Python 3.12/3.13
 - 抖音/快手/小红书首次需手动扫码登录，cookie 自动存 `cookies/` 目录；cookie 失效后需重新扫码
-- 登录成功标志 cookie 名为公开常识推断，若实际平台 cookie 名有变，调整 `crawler.py` 中 `LOGIN_COOKIE_MARK`
-- 任务状态存内存，重启服务后丢失
+- 任务状态存内存，重启应用后丢失
+- GUI 为 tkinter 标准控件，无主题美化；深色/浅色跟随系统

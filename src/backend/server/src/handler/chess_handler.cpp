@@ -58,9 +58,7 @@ void ChessHandler::registerRoutes(http::Router& router, Guard* guard) {
     auto forward = [guard](const http::Request& req) -> http::Response {
         return forwardToChess(req, guard);
     };
-    router.add("POST", "/api/v1/chess/new", forward);
-    router.add("POST", "/api/v1/chess/move", forward);
-    router.add("GET", "/api/v1/chess/state", forward);
+    router.add("POST", "/api/v1/chess/ai-move", forward);
 }
 
 }  // namespace evwang

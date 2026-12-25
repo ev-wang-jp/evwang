@@ -1,25 +1,194 @@
 #include "remotectrltab.h"
 #include "platform/pty.h"
 #include "common/ansiparser.h"
+#include "common/sshclient.h"
 
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QByteArray>
-#include <QTextCursor>
 #include <QSettings>
 #include <QSplitter>
 #include <QFont>
 #include <QFontMetrics>
 #include <QSizePolicy>
-#include <QDebug>
 #include <QMenu>
 #include <QProcess>
 #include <QScrollBar>
 #include <QKeyEvent>
 #include <QTimer>
+#include <QEvent>
 #include <QFile>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPaintEvent>
+#include <QSizePolicy>
+
+static QColor ansiColor(quint8 idx)
+{
+    static const QRgb palette[16] = {
+        0x000000, 0xcc0000, 0x00cc00, 0xcccc00,
+        0x0000cc, 0xcc00cc, 0x00cccc, 0xc0c0c0,
+        0x555555, 0xff5555, 0x55ff55, 0xffff55,
+        0x5555ff, 0xff55ff, 0x55ffff, 0xffffff,
+    };
+    return QColor::fromRgb(palette[idx & 0x0F]);
+}
+
+TermScreen::TermScreen(QWidget *parent)
+    : QWidget(parent)
+{
+    m_font = QFont("Consolas", 14);
+    setFont(m_font);
+    setFocusPolicy(Qt::StrongFocus);
+    setAutoFillBackground(true);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setMinimumSize(200, 100);
+    QPalette pal = palette();
+    pal.setColor(QPalette::Window, Qt::black);
+    pal.setColor(QPalette::Text, QColor(0xe6, 0xed, 0xf3));
+    setPalette(pal);
+
+    m_flushTimer = new QTimer(this);
+    m_flushTimer->setSingleShot(true);
+    m_flushTimer->setInterval(16);
+    connect(m_flushTimer, &QTimer::timeout, this, [this]() {
+        m_flushPending = false;
+        update();
+    });
+}
+
+void TermScreen::setTermFont(const QFont &font)
+{
+    m_font = font;
+    setFont(font);
+    updateGeometry();
+    update();
+}
+
+void TermScreen::scheduleFlush()
+{
+    if (m_flushPending) return;
+    m_flushPending = true;
+    m_flushTimer->start();
+}
+
+int TermScreen::charWidth() const
+{
+    QFontMetrics fm(m_font);
+    return qMax(1, fm.horizontalAdvance('M'));
+}
+
+int TermScreen::lineHeight() const
+{
+    QFontMetrics fm(m_font);
+    return qMax(1, fm.lineSpacing());
+}
+
+void TermScreen::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.fillRect(rect(), Qt::black);
+
+    if (!m_parser) return;
+
+    const int cols = m_parser->cols();
+    const int rows = m_parser->rows();
+    if (cols <= 0 || rows <= 0) return;
+
+    const int charW = charWidth();
+    const int lineH = lineHeight();
+
+    painter.setFont(m_font);
+
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            auto cell = m_parser->cell(y, x);
+            if (cell.ch == 0) continue;
+
+            const int px = x * charW;
+            const int py = y * lineH;
+
+            if (cell.bg != 0) {
+                painter.fillRect(px, py, charW, lineH, ansiColor(cell.bg));
+            }
+
+            if (cell.ch != ' ') {
+                QColor fg = (cell.fg == 0 || cell.fg == 7)
+                    ? QColor(0xe6, 0xed, 0xf3)
+                    : ansiColor(cell.fg);
+                painter.setPen(fg);
+                painter.drawText(px, py, charW, lineH,
+                                 Qt::AlignLeft | Qt::AlignVCenter,
+                                 QString(QChar(cell.ch)));
+            }
+        }
+    }
+
+    const int cx = m_parser->cursorX();
+    const int cy = m_parser->cursorY();
+    if (cx >= 0 && cx < cols && cy >= 0 && cy < rows) {
+        const int px = cx * charW;
+        const int py = cy * lineH;
+        painter.fillRect(px, py, charW, lineH, QColor(0xe6, 0xed, 0xf3));
+        auto cell = m_parser->cell(cy, cx);
+        if (cell.ch != ' ' && cell.ch != 0) {
+            painter.setPen(Qt::black);
+            painter.drawText(px, py, charW, lineH,
+                             Qt::AlignLeft | Qt::AlignVCenter,
+                             QString(QChar(cell.ch)));
+        }
+    }
+}
+
+void TermScreen::focusInEvent(QFocusEvent *e)
+{
+    QWidget::focusInEvent(e);
+    update();
+}
+
+void TermScreen::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    recalcGeometry();
+}
+
+void TermScreen::recalcGeometry()
+{
+    if (!m_parser) return;
+    const int newCols = qMax(10, width() / charWidth());
+    const int newRows = qMax(5, height() / lineHeight());
+    if (newCols == m_cols && newRows == m_rows) return;
+    m_cols = newCols;
+    m_rows = newRows;
+    m_parser->setSize(m_cols, m_rows);
+    if (m_pty && m_pty->isRunning())
+        m_pty->resize(m_cols, m_rows);
+    scheduleFlush();
+    emit geometryChanged(m_cols, m_rows);
+}
+
+void TermScreen::wheelEvent(QWheelEvent *e)
+{
+    e->accept();
+}
+
+void TermScreen::mousePressEvent(QMouseEvent *e)
+{
+    e->accept();
+    setFocus();
+}
+
+void TermScreen::mouseMoveEvent(QMouseEvent *e)
+{
+    e->accept();
+}
+
+void TermScreen::mouseReleaseEvent(QMouseEvent *e)
+{
+    e->accept();
+}
 
 void TermScreen::keyPressEvent(QKeyEvent *e)
 {
@@ -171,21 +340,21 @@ RemoteCtrlTab::RemoteCtrlTab(QWidget *parent)
     rightLayout->addWidget(connBox);
 
     m_screen = new TermScreen(this);
-    m_screen->setReadOnly(true);
-    m_screen->setStyleSheet(
-        "QTextEdit{background:#0d1117;color:#e6edf3;border:none;padding:2px;}"
-        "QTextEdit:disabled{background:#0d1117;color:#6b7683;}"
-        "QScrollBar:vertical{width:10px;background:#161b22;}"
-        "QScrollBar::handle:vertical{background:#30363d;border-radius:4px;}"
-        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0px;}"
-        "QScrollBar:horizontal{height:10px;background:#161b22;}"
-        "QScrollBar::handle:horizontal{background:#30363d;border-radius:4px;}");
-    QFont termFont("Consolas", 12);
-    termFont.setStyleStrategy(QFont::NoAntialias);
-    m_screen->setFont(termFont);
-    m_screen->setLineWrapMode(QTextEdit::NoWrap);
-    m_screen->setFocusPolicy(Qt::StrongFocus);
+    m_screen->setParser(m_parser);
+    m_screen->setTermFont(QFont("Consolas", 14));
     m_screen->setFocus();
+    connect(m_screen, &TermScreen::geometryChanged, this, [this](int cols, int rows) {
+        m_cols = cols;
+        m_rows = rows;
+    });
+
+    m_renderTimer = new QTimer(this);
+    m_renderTimer->setSingleShot(true);
+    m_renderTimer->setInterval(16);
+    connect(m_renderTimer, &QTimer::timeout, this, [this]() {
+        m_renderPending = false;
+        m_screen->scheduleFlush();
+    });
 
     rightLayout->addWidget(m_screen, 1);
 
@@ -260,9 +429,9 @@ void RemoteCtrlTab::setConnected(bool connected)
         m_screen->setFocus();
     } else {
         m_screen->setPty(nullptr);
-        m_screen->clear();
+        m_parser->reset();
         m_parser->setSize(m_cols, m_rows);
-        m_screen->setHtml(m_parser->renderHtml());
+        m_screen->scheduleFlush();
         m_screen->setEnabled(false);
         m_pendingPassword.clear();
         m_detectBuf.clear();
@@ -284,49 +453,40 @@ void RemoteCtrlTab::connectRemote()
         return;
     }
 
-    QString plinkExe = QCoreApplication::applicationDirPath() + QStringLiteral("/plink.exe");
+    SshClient::Client client = SshClient::detect();
+    if (!client.isValid()) {
+        QMessageBox::critical(this, "未找到 SSH 客户端", client.error);
+        return;
+    }
 
-    QStringList args = {
-        "-ssh",
-        "-P", QString::number(m_portBox->value()),
-        "-t",
-        "-no-antispoof",
-        "-hostkey", "ssh-ed25519 255 SHA256:XmoE2qZgzEpyZRZ7k+AwYE9R0yTR2Rb/2yatyVZdpVc",
-    };
-    if (!m_passEdit->text().isEmpty()) {
-        args << "-pw" << m_passEdit->text();
-    }
-    if (!m_keyFile.isEmpty()) {
-        args << "-i" << m_keyFile;
-    }
-    args << (user + "@" + host);
+    QStringList args = SshClient::sshArgs(client, user, host, m_portBox->value(),
+                                          m_keyFile, /*tty=*/true);
+    args = SshClient::appendPlinkPassword(client, args, m_passEdit->text());
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.remove("SSH_ASKPASS");
-    env.remove("SSH_ASKPASS_REQUIRE");
-    env.remove("DISPLAY");
-    env.remove("ASSISTANT_ASKPASS_FILE");
+    const QString passFile = SshClient::applyPasswordEnv(client, env, m_passEdit->text());
 
-    m_screen->clear();
     m_parser->reset();
-    m_screen->setHtml(m_parser->renderHtml());
+    m_screen->scheduleFlush();
 
     m_pendingPassword.clear();
     m_detectBuf.clear();
     m_sentHostkey = false;
+    m_passwordSent = false;
 
     m_connectBtn->setEnabled(false);
     m_connectBtn->setText("连接中...");
 
-    QTimer::singleShot(50, this, [this, plinkExe, args, env]() {
-        m_cols = computeCols();
-        m_rows = computeRows();
-        m_parser->setSize(m_cols, m_rows);
-        m_screen->setHtml(m_parser->renderHtml());
+    QTimer::singleShot(200, this, [this, client, args, env, passFile]() {
+        m_screen->recalcGeometry();
+        m_cols = m_screen->cols();
+        m_rows = m_screen->rows();
+        m_screen->scheduleFlush();
 
-        if (!m_pty->start(plinkExe, args, env, m_cols, m_rows)) {
+        if (!m_pty->start(client.sshExe, args, env, m_cols, m_rows)) {
             m_connectBtn->setEnabled(true);
             m_connectBtn->setText("连接");
+            if (!passFile.isEmpty()) QFile::remove(passFile);
             return;
         }
         setConnected(true);
@@ -372,24 +532,32 @@ void RemoteCtrlTab::onOutput(const QByteArray &data)
 {
     if (data.isEmpty()) return;
     m_parser->feed(data);
-    m_screen->setHtml(m_parser->renderHtml());
+    scheduleRender();
     if (m_pty->isRunning() && !m_screen->hasFocus()) {
         m_screen->setFocus();
     }
 
+    const QString text = QString::fromUtf8(data);
+
     if (!m_sentHostkey) {
-        const QString text = QString::fromUtf8(data);
         if (text.contains(QStringLiteral("Store key in cache"))
             || text.contains(QStringLiteral("host key is not cached"))) {
             m_pty->write("y\n");
             m_sentHostkey = true;
         }
     }
+
+    if (!m_passwordSent) {
+        if (text.contains(QStringLiteral("password:"), Qt::CaseInsensitive)) {
+            m_pty->write(m_passEdit->text().toUtf8() + "\n");
+            m_passwordSent = true;
+        }
+    }
 }
 
 void RemoteCtrlTab::onRepaint()
 {
-    m_screen->setHtml(m_parser->renderHtml());
+    scheduleRender();
 }
 
 void RemoteCtrlTab::onPtyFinished(int exitCode)
@@ -405,36 +573,31 @@ void RemoteCtrlTab::onPtyError(const QString &msg)
 
 int RemoteCtrlTab::computeCols() const
 {
-    QFontMetrics fm(m_screen->font());
-    const int charW = fm.horizontalAdvance('M');
-    if (charW <= 0) return 80;
-    const int viewportW = m_screen->viewport()->width();
-    return qMax(10, (viewportW - 2) / charW);
+    return m_screen->cols();
 }
 
 int RemoteCtrlTab::computeRows() const
 {
-    QFontMetrics fm(m_screen->font());
-    const int lineH = fm.lineSpacing();
-    if (lineH <= 0) return 24;
-    const int viewportH = m_screen->viewport()->height();
-    return qMax(5, viewportH / lineH);
+    return m_screen->rows();
+}
+
+void RemoteCtrlTab::scheduleRender()
+{
+    if (m_renderPending) return;
+    m_renderPending = true;
+    m_renderTimer->start();
 }
 
 void RemoteCtrlTab::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    int newCols = computeCols();
-    int newRows = computeRows();
-    if (newCols != m_cols || newRows != m_rows) {
-        m_cols = newCols;
-        m_rows = newRows;
-        m_parser->setSize(m_cols, m_rows);
-        if (m_pty && m_pty->isRunning()) {
-            m_pty->resize(m_cols, m_rows);
-        }
-        m_screen->setHtml(m_parser->renderHtml());
-    }
+}
+
+bool RemoteCtrlTab::eventFilter(QObject *obj, QEvent *event)
+{
+    Q_UNUSED(obj);
+    Q_UNUSED(event);
+    return QWidget::eventFilter(obj, event);
 }
 
 void RemoteCtrlTab::loadRecords()

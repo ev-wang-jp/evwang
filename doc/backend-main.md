@@ -47,10 +47,14 @@ systemd 托管 `main_server.service`。
 │   ├── main/          主服务库（24 个 *.tbl 单文件表）
 │   ├── stock/         股票服务库（stock_server 首次启动后生成）
 │   ├── lang/          语言服务库（language_server 首次启动后生成）
-│   └── meal/          餐品服务库（meal_server 首次启动后生成）
+│   ├── meal/          餐品服务库（meal_server 首次启动后生成）
+│   ├── lead/          获客用量库（lead_server 首次启动后生成）
+│   ├── llm/           AI 网关库（llm_server 首次启动后生成）
+│   ├── chess/         五子棋库（chess_server 首次启动后生成）
+│   └── video/         视频点播库（video_server 首次启动后生成）
 ├── res/               资源文件区
 │   ├── files/         文件管理（网盘）上传的文件
-│   ├── videos/        视频文件（上传后按需创建）
+│   ├── videos/        视频文件（主服务首次启动自动创建）
 │   ├── softwares/     软件安装包（上传后按需创建）
 │   ├── showcases/     门面图 / 附件（上传后按需创建）
 │   └── projects.json  项目管理元数据（名称 / 重要性 / 成员 / 版本 / 介绍，自营项目同源读取）
@@ -73,20 +77,20 @@ systemd 托管 `main_server.service`。
 | config/config.conf | 配置 | < 1 KB |
 | logs/evwang.log | 单文件日志 | 随运行持续增长（无自动轮转） |
 | db/main/ | 24 个 .tbl | 随数据增长 |
-| db/stock / db/lang / db/meal/ | 子服务 .tbl | 子服务首次启动后生成 |
+| db/stock / db/lang / db/meal / db/lead / db/llm / db/chess / db/video/ | 子服务 .tbl | 子服务首次启动后生成 |
 | res/files / res/videos / res/softwares / res/showcases/ | 上传文件 | 取决于上传量 |
 | res/projects.json | 项目管理元数据（自营项目同源展示） | < 数 KB（随项目数增长） |
 | services/ | 子服务二进制 | 每个数 MB |
 
 #### 安装后各阶段的文件变化
 
-1. **刚装完**：bin/web/config/logs/db/{main,stock,lang,meal}/res/{files,videos,softwares,showcases}/services 已建；
+1. **刚装完**：bin/web/config/logs/db/{main,stock,lang,meal,lead,llm,chess,video}/res/{files,videos,softwares,showcases,avatars}/services 已建；
    db/main 为空，等待首次启动。
 2. **主服务首次启动**：db/main 写入 24 个 `.tbl`（bootstrapSchema 落盘），
    logs/evwang.log 开始写入。
-3. **Web 上传并启动子服务后**：services/ 出现子服务二进制；三个子服务复用同一份
-   引擎 schema，首次启动会先建 24 张主表再追加业务表，物理上分别落盘
-   db/stock 30 个、db/lang 28 个、db/meal 27 个 `.tbl`（其中 24 张主表大多为空、业务不使用）。
+3. **Web 上传并启动子服务后**：services/ 出现子服务二进制；其余 7 个子服务复用同一份
+   引擎 schema，首次启动会先建 24 张主表再追加业务表，物理上分别落盘各自 db 目录
+   （其中 24 张主表大多为空、业务不使用；业务表数量以各子服务实际启动为准）。
 4. **上传视频 / 门面 / 软件 / 网盘文件后**：res/videos、res/showcases、res/softwares、res/files 出现对应文件。
 
 ### 2.2 安装脚本
@@ -207,8 +211,8 @@ jwt_secret         = xxx        # 与子服务共享
 | PUT/DELETE | `/api/v1/site/manage/showcases{/{id}}` `third-services{/{id}}` | 后台管理 |
 | POST | `/api/v1/site/manage/showcases/image` | 门面图上传 |
 
-> 视频区（`res/videos/`）仅作为文件目录存在于部署根下，主服务未实现 `/api/v1/video/*`
-> 路由与 video_categories / videos 表，相关功能后续按需追加。
+> 视频点播功能已由独立 `video_server`（:8006）实现，主服务透传 `/api/v1/videos/*`
+> 并负责扣费（扣用户点数 + 写 points_log）。详见 [backend-video.md](backend-video.md)。
 
 ### 项目 / 自营项目
 

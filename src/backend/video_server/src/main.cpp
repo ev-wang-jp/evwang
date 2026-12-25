@@ -54,7 +54,7 @@ int run(int port, const std::string& bind, const std::string& dataRoot,
 
     std::string videosRoot = videosDir;
     if (videosRoot.empty()) {
-        videosRoot = dataRoot + "/res/files/videos";
+        videosRoot = dataRoot + "/res/videos";
     }
     if (!fs::exists(videosRoot)) {
         std::error_code ec;

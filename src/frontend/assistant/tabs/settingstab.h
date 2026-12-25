@@ -7,6 +7,8 @@ class QCheckBox;
 class QVBoxLayout;
 class QComboBox;
 class QLineEdit;
+class QTableWidget;
+class QPushButton;
 
 class SettingsTab : public QWidget
 {
@@ -20,10 +22,15 @@ private:
     void addBoolRowDefaultOff(const QString &key, const QString &label, QVBoxLayout *target);
     void addPortRow(const QString &key, const QString &label, QVBoxLayout *target);
     void addAiSection(QVBoxLayout *mainLayout);
+    void buildRemoteConfigManager(QVBoxLayout *target);
+    void refreshRemoteConfigTable();
 
 private:
     QComboBox *m_model = nullptr;
     QLineEdit *m_apiKey = nullptr;
+    QTableWidget *m_remoteTable = nullptr;
+    QPushButton *m_remoteAddBtn = nullptr;
+    QPushButton *m_remoteDelBtn = nullptr;
 };
 
 #endif // SETTINGSTAB_H

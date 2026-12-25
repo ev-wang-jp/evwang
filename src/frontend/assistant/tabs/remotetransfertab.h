@@ -44,16 +44,22 @@ private slots:
     void onRecordSelected();
     void onRecordDoubleClicked();
     void removeCurrentRecord();
+    void onRemoteContextMenu(const QPoint &pos);
+    void onLocalContextMenu(const QPoint &pos);
+    void newRemoteFolder();
+    void deleteRemoteItem();
+    void renameRemoteItem();
+    void onRemoteSelectionChanged();
 
 private:
     void appendText(const QString &text);
     QString targetSpec() const;
     void parseRemoteListing(const QString &text);
-    void updateBreadcrumb(const QString &path);
-    void updateLocalBreadcrumb(const QString &path);
     void saveRecord();
     void loadRecords();
     void refreshRecordList();
+    QString remoteAbsPath(const QString &name) const;
+    void runRemoteCmd(const QStringList &args, const QString &desc);
 
     QLineEdit *m_hostEdit;
     QLineEdit *m_userEdit;
@@ -70,17 +76,21 @@ private:
 
     QFileSystemModel *m_localModel;
     QTreeView *m_localView;
-    QLabel *m_localBreadcrumb;
+    QLineEdit *m_localPathEdit;
     QPushButton *m_localJumpBtn;
     QPushButton *m_localUpBtn;
     QLineEdit *m_remotePath;
-    QLabel *m_remoteBreadcrumb;
     QPushButton *m_upBtn;
     QTreeWidget *m_remoteView;
 
     QPushButton *m_uploadBtn;
     QPushButton *m_downloadBtn;
     QTextEdit *m_output;
+    QLabel *m_statusBar;
+
+    enum class Op { None, ListDir, Upload, Download, RmCmd, MvCmd, MkdirCmd };
+    Op m_op = Op::None;
+    QString m_pendingDesc;
 
     QByteArray m_buffer;
     QString m_pendingRemotePath;

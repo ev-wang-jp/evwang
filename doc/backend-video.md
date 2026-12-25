@@ -32,15 +32,21 @@ video_server 验证 JWT + 强制 Range  →  返回视频片段（206）
 
 ## 视频目录
 
-视频文件放在 `<data_root>/res/files/videos/` 下：
+视频文件放在 `<data_root>/res/videos/` 下（主服务首次启动自动创建该目录）：
 ```
-/home/user/data/res/files/videos/
+/home/user/data/res/videos/
+  ├── 0.mp4
   ├── 教程.mp4
-  ├── 会议录像.mp4
-  └── 宣传片.mp4
+  └── 会议录像.mp4
 ```
 
 只扫描 `.mp4` / `.MP4` 扩展名的文件。
+
+**安装时同步**：`back_server_install.sh` 会把开发机 `res/videos/*.mp4`（测试视频）
+用 `cp -n` 下发到 `<data_root>/res/videos/`，首次部署即可见列表；重新安装不覆盖
+服务器上已有的视频（`-n` = no clobber，保留运营上传的内容）。
+systemd 单元启动 video_server 时显式传 `--videos-dir <data_root>/res/videos`，
+与主服务创建的目录一致。
 
 ## 扣费规则
 
@@ -62,10 +68,13 @@ video_server 验证 JWT + 强制 Range  →  返回视频片段（206）
 # 编译
 bash script/backend/back_video_server_build.sh
 
-# 手动启动
+# 生产：经 Web「服务管理」页上传二进制 → 落盘 services/<uid>_video.bin
+#       → 点「启动」，主服务以 daemon（setsid/nohup）方式拉起，脱离终端常驻
+#       不走 systemd（仅 main_server 由 systemd 托管）
+# 手动启动（仅本地调试用）：
 ./output/backend/video_server --port 8006 \
     --jwt-secret <your_secret> \
-    --videos-dir /home/user/data/res/files/videos
+    --videos-dir /home/user/data/res/videos
 ```
 
 ## 配置

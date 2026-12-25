@@ -56,6 +56,14 @@ static void crashLogHandler(QtMsgType type, const QMessageLogContext &ctx, const
          msg.contains(QLatin1String("Fixedsys"))))
         return;
 
+    // 忽略 QInputDialog / 小窗口 geometry 探测告警
+    if (type == QtWarningMsg && msg.contains(QLatin1String("QWindowsWindow::setGeometry")))
+        return;
+
+    // 忽略 Qt Multimedia / FFmpeg 插件初始化的 INFO 日志（每次启动都刷屏）
+    if (type == QtInfoMsg && msg.contains(QLatin1String("FFmpeg")))
+        return;
+
     static QFile logFile(crashLogDir() + "/assistant_crash.log");
     if (!logFile.isOpen()) {
         if (logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {

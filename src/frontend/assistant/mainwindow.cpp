@@ -161,9 +161,11 @@ void MainWindow::performCleanup()
     // 统一销毁，这里只同步清理未挂载的顶层窗口并立即 deleteLater 释放。
     for (int i = 0; i < m_tabReal.size(); ++i) {
         QWidget *w = m_tabReal.value(i);
-        m_tabReal[i] = nullptr;     // 退出后成员不得再引用已释放对象
-        if (w && !w->parentWidget())
+        m_tabReal[i] = nullptr;
+        if (w && !w->parentWidget()) {
+            w->setParent(nullptr);
             w->deleteLater();
+        }
     }
 
     // ★ 关键：delete ui 只释放 Ui::MainWindow 结构体，centralwidget->tabWidget->各 tab
@@ -233,12 +235,8 @@ void MainWindow::createTabs()
         formCard->setObjectName("remoteLoginCard");
         formCard->setStyleSheet(
             "QFrame#remoteLoginCard{background:#1a2027;border:1px solid #2a333d;border-radius:10px;}"
-            "QFrame#remoteLoginCard QLineEdit,"
-            "QFrame#remoteLoginCard QSpinBox,"
             "QFrame#remoteLoginCard QComboBox{background:#14191f;color:#e6edf5;"
-            "border:1px solid #2a333d;border-radius:6px;padding:0 10px;font-size:13px;}"
-            "QFrame#remoteLoginCard QLineEdit:focus,"
-            "QFrame#remoteLoginCard QSpinBox:focus,"
+            "border:1px solid #2a333d;border-radius:6px;padding:0 10px;font-size:14px;}"
             "QFrame#remoteLoginCard QComboBox:focus{border-color:#4a9eff;}"
             "QFrame#remoteLoginCard QComboBox QAbstractItemView{background:#14191f;"
             "color:#e6edf5;border:1px solid #2a333d;selection-background-color:#26466e;}"
@@ -252,77 +250,28 @@ void MainWindow::createTabs()
         title->setStyleSheet("color:#e8eef5;");
         formLay->addWidget(title);
 
-        auto *grid = new QFormLayout();
-        grid->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        grid->setHorizontalSpacing(14);
-        grid->setVerticalSpacing(12);
+        auto *connBox = new QComboBox();
+        connBox->setFixedHeight(42);
+        connBox->setStyleSheet("QComboBox{font-size:15px;}");
+        formLay->addWidget(connBox);
 
-        auto *hostEdit = new QLineEdit();
-        hostEdit->setPlaceholderText("主机 IP 或域名");
-        hostEdit->setFixedHeight(34);
-        grid->addRow("主机:", hostEdit);
-
-        auto *portBox = new QSpinBox();
-        portBox->setRange(1, 65535);
-        portBox->setValue(AppSettings::instance()->stringValue(
-            AppSettings::keyRemotePort(), QStringLiteral("22")).toInt());
-        portBox->setFixedHeight(34);
-        grid->addRow("端口:", portBox);
-
-        auto *userEdit = new QLineEdit(AppSettings::instance()->stringValue(
-            AppSettings::keyRemoteUser(), QStringLiteral("root")));
-        userEdit->setFixedHeight(34);
-        grid->addRow("用户:", userEdit);
-
-        auto *modeBox = new QComboBox();
-        modeBox->addItems({tr("密码登录"), tr("密钥登录")});
-        modeBox->setFixedHeight(34);
-        grid->addRow("认证方式:", modeBox);
-
-        // 凭据输入：按认证方式在密码 / 密钥文件之间切换
-        auto *credStack = new QStackedWidget();
-        auto *passEdit = new QLineEdit();
-        passEdit->setEchoMode(QLineEdit::Password);
-        passEdit->setPlaceholderText("登录密码");
-        passEdit->setFixedHeight(34);
-        credStack->addWidget(passEdit);   // 0: 密码
-
-        auto *keyRow = new QWidget();
-        auto *keyLay = new QHBoxLayout(keyRow);
-        keyLay->setContentsMargins(0, 0, 0, 0);
-        keyLay->setSpacing(6);
-        auto *keyEdit = new QLineEdit();
-        keyEdit->setPlaceholderText("私钥路径，如 C:\\Users\\you\\.ssh\\id_ed25519");
-        keyEdit->setFixedHeight(34);
-        auto *keyBrowse = new QPushButton(tr("浏览…"));
-        keyBrowse->setFixedHeight(34);
-        keyBrowse->setCursor(Qt::PointingHandCursor);
-        keyLay->addWidget(keyEdit, 1);
-        keyLay->addWidget(keyBrowse);
-        credStack->addWidget(keyRow);     // 1: 密钥
-        grid->addRow("凭据:", credStack);
-
-        connect(modeBox, &QComboBox::currentIndexChanged, credStack,
-                [credStack](int idx) { credStack->setCurrentIndex(idx); });
-        connect(keyBrowse, &QPushButton::clicked, [keyEdit]() {
-            const QString f = QFileDialog::getOpenFileName(nullptr, tr("选择私钥文件"));
-            if (!f.isEmpty())
-                keyEdit->setText(f);
-        });
+        auto *infoLabel = new QLabel("请在「工具 → 设置 → 远程」中先添加连接");
+        infoLabel->setWordWrap(true);
+        infoLabel->setStyleSheet("color:#8b95a1;font-size:12px;");
+        formLay->addWidget(infoLabel);
 
         auto *connectBtn = new QPushButton(tr("连接"));
-        connectBtn->setFixedHeight(38);
+        connectBtn->setFixedHeight(42);
         connectBtn->setCursor(Qt::PointingHandCursor);
         connectBtn->setStyleSheet(
             "QPushButton{background:#4a9eff;color:#fff;font-weight:bold;border:none;"
-            "border-radius:6px;padding:8px 0;font-size:14px;}"
+            "border-radius:6px;padding:8px 0;font-size:15px;}"
             "QPushButton:hover{background:#66adff;}"
             "QPushButton:pressed{background:#3a86d9;}");
-        formLay->addLayout(grid);
         formLay->addWidget(connectBtn);
         formLay->addStretch(1);
 
-        // 登录历史
+        // 登录历史（双击快速连接）
         auto *histCard = new QFrame();
         histCard->setObjectName("remoteHistCard");
         histCard->setStyleSheet(
@@ -330,7 +279,7 @@ void MainWindow::createTabs()
         auto *histLay = new QVBoxLayout(histCard);
         histLay->setContentsMargins(20, 18, 20, 18);
         histLay->setSpacing(10);
-        auto *histTitle = new QLabel("登录历史");
+        auto *histTitle = new QLabel("最近连接");
         QFont htf = histTitle->font(); htf.setPointSize(14); htf.setBold(true); histTitle->setFont(htf);
         histTitle->setStyleSheet("color:#e8eef5;");
         auto *histList = new QListWidget();
@@ -342,9 +291,8 @@ void MainWindow::createTabs()
         histLay->addWidget(histTitle);
         histLay->addWidget(histList, 1);
 
-        // 居中布局：表单与历史各自保持合理宽度，多余空间留给两侧
-        formCard->setFixedWidth(400);
-        histCard->setFixedWidth(380);
+        formCard->setFixedWidth(420);
+        histCard->setFixedWidth(360);
         loginLay->addStretch(1);
         loginLay->addWidget(formCard, 0);
         loginLay->addWidget(histCard, 0);
@@ -389,9 +337,10 @@ void MainWindow::createTabs()
         root->addWidget(loginPage);
         root->addWidget(mainPage);
 
-        // 历史记录：加载 / 保存（QSettings 去重前插）
-        auto loadHistory = [histList]() {
+        // 历史记录：加载到下拉框 + 列表（QSettings 去重前插）
+        auto loadHistory = [connBox, histList, infoLabel]() {
             QSettings s;
+            connBox->clear();
             histList->clear();
             const int n = s.value("remote/history/count", 0).toInt();
             for (int i = 0; i < n; ++i) {
@@ -400,51 +349,30 @@ void MainWindow::createTabs()
                 const int port = s.value(QString("remote/history/%1/port").arg(i), 22).toInt();
                 if (host.isEmpty())
                     continue;
-                histList->addItem(QString("%1@%2:%3").arg(user, host).arg(port));
+                const QString label = QString("%1@%2:%3").arg(user, host).arg(port);
+                connBox->addItem(label);
+                histList->addItem(label);
             }
-        };
-        auto saveHistory = [](const QString &host, const QString &user, int port,
-                              const QString &pass, int mode, const QString &key) {
-            QSettings s;
-            QList<QStringList> rows;
-            const int n = s.value("remote/history/count", 0).toInt();
-            for (int i = 0; i < n; ++i) {
-                const QString h = s.value(QString("remote/history/%1/host").arg(i)).toString();
-                const QString u = s.value(QString("remote/history/%1/user").arg(i)).toString();
-                const int p = s.value(QString("remote/history/%1/port").arg(i), 22).toInt();
-                if (h == host && u == user && p == port)
-                    continue;   // 去重
-                rows.append({h, u, QString::number(p),
-                             s.value(QString("remote/history/%1/pass").arg(i)).toString(),
-                             s.value(QString("remote/history/%1/mode").arg(i)).toString(),
-                             s.value(QString("remote/history/%1/key").arg(i)).toString()});
-            }
-            rows.prepend({host, user, QString::number(port), pass,
-                          QString::number(mode), key});
-            s.setValue("remote/history/count", rows.size());
-            for (int i = 0; i < rows.size(); ++i) {
-                const QStringList &r = rows.at(i);
-                s.setValue(QString("remote/history/%1/host").arg(i), r.at(0));
-                s.setValue(QString("remote/history/%1/user").arg(i), r.at(1));
-                s.setValue(QString("remote/history/%1/port").arg(i), r.at(2).toInt());
-                s.setValue(QString("remote/history/%1/pass").arg(i), r.at(3));
-                s.setValue(QString("remote/history/%1/mode").arg(i), r.at(4).toInt());
-                s.setValue(QString("remote/history/%1/key").arg(i), r.at(5));
+            if (connBox->count() == 0) {
+                infoLabel->setText("请在「工具 → 设置 → 远程」中先添加连接");
+                infoLabel->setStyleSheet("color:#8b95a1;font-size:12px;");
+            } else {
+                infoLabel->setText(QString("共 %1 个已保存的连接").arg(connBox->count()));
+                infoLabel->setStyleSheet("color:#3fb950;font-size:12px;");
             }
         };
 
-        auto doConnect = [this, root, sessionsTabs, hostEdit, portBox, userEdit, modeBox,
-                          passEdit, keyEdit, saveHistory, loadHistory, connInfo]() {
-            const QString host = hostEdit->text().trimmed();
-            const QString user = userEdit->text().trimmed();
-            if (host.isEmpty() || user.isEmpty())
-                return;
-            const int port = portBox->value();
-            const int mode = modeBox->currentIndex();
-            const QString pass = (mode == 0) ? passEdit->text() : QString();
-            const QString key = (mode == 1) ? keyEdit->text().trimmed() : QString();
-            saveHistory(host, user, port, pass, mode, key);
-            loadHistory();
+        auto doConnect = [this, root, sessionsTabs, connBox, loadHistory, connInfo]() {
+            const int selIdx = connBox->currentIndex();
+            if (selIdx < 0) return;
+            QSettings s;
+            const QString host = s.value(QString("remote/history/%1/host").arg(selIdx)).toString();
+            const QString user = s.value(QString("remote/history/%1/user").arg(selIdx)).toString();
+            const int port = s.value(QString("remote/history/%1/port").arg(selIdx), 22).toInt();
+            const QString pass = s.value(QString("remote/history/%1/pass").arg(selIdx)).toString();
+            const int mode = s.value(QString("remote/history/%1/mode").arg(selIdx), 0).toInt();
+            const QString key = s.value(QString("remote/history/%1/key").arg(selIdx)).toString();
+            if (host.isEmpty()) return;
 
             auto *ctrl = new RemoteCtrlTab();
             auto *transfer = new RemoteTransferTab();
@@ -507,26 +435,20 @@ void MainWindow::createTabs()
         });
 
         connect(connectBtn, &QPushButton::clicked, doConnect);
-        connect(passEdit, &QLineEdit::returnPressed, doConnect);
-        connect(keyEdit, &QLineEdit::returnPressed, doConnect);
 
-        // 双击历史记录回填表单
+        // 双击历史列表直接连接
         connect(histList, &QListWidget::itemDoubleClicked,
-                [hostEdit, portBox, userEdit, modeBox, passEdit, keyEdit, credStack, histList](
-                    QListWidgetItem *item) {
-            const int row = histList->row(item);
-            QSettings s;
-            hostEdit->setText(s.value(QString("remote/history/%1/host").arg(row)).toString());
-            userEdit->setText(s.value(QString("remote/history/%1/user").arg(row)).toString());
-            portBox->setValue(s.value(QString("remote/history/%1/port").arg(row), 22).toInt());
-            const int mode = s.value(QString("remote/history/%1/mode").arg(row), 0).toInt();
-            modeBox->setCurrentIndex(mode);
-            credStack->setCurrentIndex(mode);
-            if (mode == 0)
-                passEdit->setText(s.value(QString("remote/history/%1/pass").arg(row)).toString());
-            else
-                keyEdit->setText(s.value(QString("remote/history/%1/key").arg(row)).toString());
+                [connBox, doConnect](QListWidgetItem *item) {
+            const int row = item->listWidget()->row(item);
+            connBox->setCurrentIndex(row);
+            doConnect();
         });
+
+        // 下拉框回车也连接
+        connect(connBox, &QComboBox::activated, doConnect);
+
+        // 初始化加载
+        loadHistory();
 
         return root;
     }});
@@ -611,8 +533,17 @@ void MainWindow::buildTabAt(int idx)
 {
     if (idx < 0 || idx >= static_cast<int>(m_factories.size()))
         return;
-    if (!m_tabReal.value(idx))
-        m_tabReal[idx] = m_factories[idx].build();
+    if (!m_tabReal.value(idx)) {
+        try {
+            m_tabReal[idx] = m_factories[idx].build();
+        } catch (const std::exception &e) {
+            qWarning("buildTabAt %d failed: %s", idx, e.what());
+            m_tabReal[idx] = nullptr;
+        } catch (...) {
+            qWarning("buildTabAt %d failed: unknown", idx);
+            m_tabReal[idx] = nullptr;
+        }
+    }
     QWidget *w = m_tabReal.value(idx);
     if (!w)
         return;
@@ -642,13 +573,9 @@ void MainWindow::startTabPrewarm()
 
 void MainWindow::prewarmNext(int idx)
 {
-    if (!AuthManager::instance()->isAuthorized())
-        return; // 中途退出登录则停止预热
-    if (idx >= static_cast<int>(m_factories.size()))
-        return;
-    if (!m_tabReal.value(idx))
-        m_tabReal[idx] = m_factories[idx].build(); // 仅构建缓存，不插入 tab 栏
-    QTimer::singleShot(120, this, [this, idx]() { prewarmNext(idx + 1); });
+    Q_UNUSED(idx);
+    // 完全禁用 prewarm：所有 tab 延迟到用户点击时构建（buildTabAt）
+    // 避免异步构建多页面时触发的堆损坏闪退
 }
 
 void MainWindow::createTrayIcon()

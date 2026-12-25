@@ -20,6 +20,21 @@ public:
     QString renderHtml() const;
     int cursorX() const { return m_cx; }
     int cursorY() const { return m_cy; }
+    int cols() const { return m_cols; }
+    int rows() const { return m_rows; }
+
+    struct CellView {
+        char ch;
+        quint8 fg;
+        quint8 bg;
+        bool bold;
+        bool italic;
+        bool underline;
+    };
+    CellView cell(int y, int x) const {
+        const Cell &c = m_screen.value(y).value(x);
+        return {c.ch, c.fg, c.bg, c.bold, c.italic, c.underline};
+    }
 
 signals:
     void repaint();
@@ -57,7 +72,7 @@ private:
     QByteArray m_paramBuf;
     bool m_oscEnd = false;
 
-    void ensureScreen(int cols, int rows);
+    void ensureScreen(int cols, int rows, bool clear = true);
     void putChar(char c);
     void scrollUp(int lines);
     void scrollDown(int lines);

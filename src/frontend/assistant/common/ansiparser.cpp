@@ -10,7 +10,7 @@ ANSIParser::ANSIParser(QObject *parent)
     ensureScreen(80, 24);
 }
 
-void ANSIParser::ensureScreen(int cols, int rows)
+void ANSIParser::ensureScreen(int cols, int rows, bool clear)
 {
     if (cols <= 0) cols = 80;
     if (rows <= 0) rows = 24;
@@ -20,18 +20,36 @@ void ANSIParser::ensureScreen(int cols, int rows)
     m_screen.resize(m_rows);
     for (auto &row : m_screen) {
         row.resize(m_cols);
-        for (auto &cell : row) {
-            cell.ch = ' ';
-            cell.fg = 7;
-            cell.bg = 0;
-            cell.bold = false;
-            cell.italic = false;
-            cell.underline = false;
+        if (clear) {
+            for (auto &cell : row) {
+                cell.ch = ' ';
+                cell.fg = 7;
+                cell.bg = 0;
+                cell.bold = false;
+                cell.italic = false;
+                cell.underline = false;
+            }
+        } else {
+            for (auto &cell : row) {
+                if (cell.ch == 0) {
+                    cell.ch = ' ';
+                    cell.fg = 7;
+                    cell.bg = 0;
+                    cell.bold = false;
+                    cell.italic = false;
+                    cell.underline = false;
+                }
+            }
         }
     }
 
-    m_cx = 0;
-    m_cy = 0;
+    if (clear) {
+        m_cx = 0;
+        m_cy = 0;
+    } else {
+        if (m_cx >= m_cols) m_cx = m_cols - 1;
+        if (m_cy >= m_rows) m_cy = m_rows - 1;
+    }
 }
 
 void ANSIParser::reset()
@@ -48,7 +66,7 @@ void ANSIParser::reset()
 
 void ANSIParser::setSize(int cols, int rows)
 {
-    ensureScreen(cols, rows);
+    ensureScreen(cols, rows, false);
     emit repaint();
 }
 
@@ -515,7 +533,7 @@ QString ANSIParser::renderHtml() const
         // 实际上我们用一个整体的 overlay 更好
     }
 
-    QString result = lines.join("<br>");
+    QString result = "<div style='white-space:pre;width:100%;'>" + lines.join("<br>") + "</div>";
     return result;
 }
 

@@ -17,6 +17,11 @@
 #include <QHeaderView>
 #include <QFormLayout>
 #include <QTimer>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QSettings>
+#include <QDialog>
+#include <QDialogButtonBox>
 
 SettingsTab::SettingsTab(QWidget *parent)
     : QWidget(parent)
@@ -77,21 +82,7 @@ SettingsTab::SettingsTab(QWidget *parent)
         rl->setContentsMargins(12, 12, 12, 12);
         rl->setSpacing(12);
 
-        auto *box1 = new QGroupBox("登录默认值");
-        box1->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
-                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
-        auto *gl1 = new QVBoxLayout(box1);
-        addStringRow(AppSettings::keyRemoteUser(), "默认用户名", gl1);
-        addPortRow(AppSettings::keyRemotePort(), "默认端口", gl1);
-        rl->addWidget(box1);
-
-        auto *box2 = new QGroupBox("连接记录");
-        box2->setStyleSheet("QGroupBox{color:#e6e6e6;border:1px solid #30363d;border-radius:6px;margin-top:8px;}"
-                            "QGroupBox::title{subcontrol-origin:margin;left:8px;padding:0 4px;}");
-        auto *gl2 = new QVBoxLayout(box2);
-        addBoolRowDefaultOff(AppSettings::keyRemoteSaveHistory(), "保存最近连接记录", gl2);
-        addBoolRowDefaultOff(AppSettings::keyRemoteRememberPwd(), "记住密码（仅本地加密存储）", gl2);
-        rl->addWidget(box2);
+        buildRemoteConfigManager(rl);
         rl->addStretch(1);
     }
     tabs->addTab(remoteTab, "远程");
@@ -443,4 +434,208 @@ void SettingsTab::addAiSection(QVBoxLayout *mainLayout)
     tgl->addWidget(hint);
 
     mainLayout->addWidget(tableGroup);
+}
+
+void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
+{
+    m_remoteTable = new QTableWidget(0, 5);
+    m_remoteTable->setStyleSheet(
+        "QTableWidget{background:#0d1117;color:#c9d1d9;border:1px solid #30363d;gridline-color:#21262d;}"
+        "QHeaderView::section{background:#161b22;color:#8b95a1;border:none;padding:8px;"
+        "border-right:1px solid #21262d;border-bottom:1px solid #30363d;}"
+        "QTableWidget::item{padding:6px;}"
+        "QTableWidget::item:selected{background:#26466e;color:#fff;}");
+    m_remoteTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_remoteTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_remoteTable->setHorizontalHeaderLabels({"主机 IP", "用户名", "端口", "认证方式", "备注"});
+    m_remoteTable->verticalHeader()->setVisible(false);
+    m_remoteTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_remoteTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_remoteTable->setMinimumHeight(200);
+    m_remoteTable->setAlternatingRowColors(true);
+    m_remoteTable->setStyleSheet(m_remoteTable->styleSheet() +
+        "QTableWidget{alternate-background-color:#11161d;}");
+    target->addWidget(m_remoteTable, 1);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->setSpacing(10);
+    m_remoteAddBtn = new QPushButton("＋ 新建连接");
+    m_remoteAddBtn->setCursor(Qt::PointingHandCursor);
+    m_remoteAddBtn->setFixedHeight(34);
+    m_remoteAddBtn->setStyleSheet(
+        "QPushButton{background:#238636;color:#fff;border:none;border-radius:6px;padding:0 20px;font-size:13px;}"
+        "QPushButton:hover{background:#2ea043;}");
+    m_remoteDelBtn = new QPushButton("🗑 删除");
+    m_remoteDelBtn->setCursor(Qt::PointingHandCursor);
+    m_remoteDelBtn->setFixedHeight(34);
+    m_remoteDelBtn->setStyleSheet(
+        "QPushButton{background:transparent;color:#c9d1d9;border:1px solid #30363d;border-radius:6px;padding:0 20px;font-size:13px;}"
+        "QPushButton:hover{background:#21262d;color:#e5484d;border-color:#e5484d;}");
+    btnRow->addWidget(m_remoteAddBtn);
+    btnRow->addWidget(m_remoteDelBtn);
+    btnRow->addStretch(1);
+    target->addLayout(btnRow);
+
+    connect(m_remoteAddBtn, &QPushButton::clicked, this, [this]() {
+        QDialog dlg(this);
+        dlg.setWindowTitle("新建远程连接");
+        dlg.setFixedWidth(420);
+        dlg.setStyleSheet(
+            "QDialog{background:#1a2027;}"
+            "QLabel{color:#9aa7b5;font-size:13px;}"
+            "QLineEdit,QSpinBox{background:#14191f;color:#e6edf5;border:1px solid #2a333d;"
+            "border-radius:6px;padding:0 10px;font-size:14px;min-height:34px;}"
+            "QLineEdit:focus,QSpinBox:focus{border-color:#4a9eff;}"
+            "QPushButton{border-radius:6px;padding:8px 24px;font-size:13px;}"
+            "QPushButton#okBtn{background:#238636;color:#fff;}"
+            "QPushButton#okBtn:hover{background:#2ea043;}"
+            "QPushButton#cancelBtn{background:transparent;color:#c9d1d9;border:1px solid #30363d;}"
+            "QPushButton#cancelBtn:hover{background:#21262d;}");
+
+        auto *lay = new QVBoxLayout(&dlg);
+        lay->setContentsMargins(24, 20, 24, 20);
+        lay->setSpacing(14);
+
+        auto *title = new QLabel("新建远程连接");
+        QFont tf = title->font(); tf.setPointSize(16); tf.setBold(true);
+        title->setFont(tf);
+        title->setStyleSheet("color:#e8eef5;");
+        lay->addWidget(title);
+
+        auto *form = new QFormLayout();
+        form->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        form->setHorizontalSpacing(14);
+        form->setVerticalSpacing(12);
+
+        auto *hostEdit = new QLineEdit();
+        hostEdit->setPlaceholderText("如 192.168.1.100");
+        form->addRow("主机 IP:", hostEdit);
+
+        auto *userEdit = new QLineEdit("root");
+        form->addRow("用户名:", userEdit);
+
+        auto *portBox = new QSpinBox();
+        portBox->setRange(1, 65535);
+        portBox->setValue(22);
+        form->addRow("端口:", portBox);
+
+        auto *passEdit = new QLineEdit();
+        passEdit->setEchoMode(QLineEdit::Password);
+        passEdit->setPlaceholderText("密码（密钥认证可留空）");
+        form->addRow("密码:", passEdit);
+
+        lay->addLayout(form);
+
+        auto *btnRow = new QHBoxLayout();
+        btnRow->addStretch(1);
+        auto *cancelBtn = new QPushButton("取消");
+        cancelBtn->setObjectName("cancelBtn");
+        cancelBtn->setCursor(Qt::PointingHandCursor);
+        auto *okBtn = new QPushButton("保存");
+        okBtn->setObjectName("okBtn");
+        okBtn->setCursor(Qt::PointingHandCursor);
+        btnRow->addWidget(cancelBtn);
+        btnRow->addWidget(okBtn);
+        lay->addLayout(btnRow);
+
+        connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+        connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        hostEdit->setFocus();
+
+        if (dlg.exec() != QDialog::Accepted) return;
+        const QString host = hostEdit->text().trimmed();
+        if (host.isEmpty()) return;
+        const QString user = userEdit->text().trimmed();
+        const int port = portBox->value();
+        const QString pass = passEdit->text();
+
+        QSettings s;
+        QList<QStringList> rows;
+        const int n = s.value("remote/history/count", 0).toInt();
+        for (int i = 0; i < n; ++i) {
+            const QString h = s.value(QString("remote/history/%1/host").arg(i)).toString();
+            const QString u = s.value(QString("remote/history/%1/user").arg(i)).toString();
+            const int p = s.value(QString("remote/history/%1/port").arg(i), 22).toInt();
+            if (h == host && u == user) continue;
+            rows.append({h, u, QString::number(p),
+                         s.value(QString("remote/history/%1/pass").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/mode").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/key").arg(i)).toString()});
+        }
+        rows.prepend({host, user, QString::number(port), pass, "0", ""});
+        s.setValue("remote/history/count", rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            const QStringList &r = rows.at(i);
+            s.setValue(QString("remote/history/%1/host").arg(i), r.at(0));
+            s.setValue(QString("remote/history/%1/user").arg(i), r.at(1));
+            s.setValue(QString("remote/history/%1/port").arg(i), r.at(2).toInt());
+            s.setValue(QString("remote/history/%1/pass").arg(i), r.at(3));
+            s.setValue(QString("remote/history/%1/mode").arg(i), r.at(4));
+            s.setValue(QString("remote/history/%1/key").arg(i), r.at(5));
+        }
+        s.sync();
+        refreshRemoteConfigTable();
+    });
+
+    connect(m_remoteDelBtn, &QPushButton::clicked, this, [this]() {
+        const int row = m_remoteTable->currentRow();
+        if (row < 0) {
+            QMessageBox::information(this, "删除", "请先在列表中选中要删除的连接。");
+            return;
+        }
+        QSettings s;
+        QList<QStringList> rows;
+        const int n = s.value("remote/history/count", 0).toInt();
+        for (int i = 0; i < n; ++i) {
+            if (i == row) continue;
+            rows.append({s.value(QString("remote/history/%1/host").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/user").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/port").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/pass").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/mode").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/key").arg(i)).toString()});
+        }
+        s.setValue("remote/history/count", rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            const QStringList &r = rows.at(i);
+            s.setValue(QString("remote/history/%1/host").arg(i), r.at(0));
+            s.setValue(QString("remote/history/%1/user").arg(i), r.at(1));
+            s.setValue(QString("remote/history/%1/port").arg(i), r.at(2).toInt());
+            s.setValue(QString("remote/history/%1/pass").arg(i), r.at(3));
+            s.setValue(QString("remote/history/%1/mode").arg(i), r.at(4));
+            s.setValue(QString("remote/history/%1/key").arg(i), r.at(5));
+        }
+        s.sync();
+        refreshRemoteConfigTable();
+    });
+
+    refreshRemoteConfigTable();
+}
+
+void SettingsTab::refreshRemoteConfigTable()
+{
+    if (!m_remoteTable) return;
+    m_remoteTable->setRowCount(0);
+    QSettings s;
+    bool ok = false;
+    const int n = s.value("remote/history/count", 0).toInt(&ok);
+    if (!ok || n < 0 || n > 100) return;
+    for (int i = 0; i < n; ++i) {
+        const QString host = s.value(QString("remote/history/%1/host").arg(i)).toString();
+        if (host.isEmpty()) continue;
+        const QString user = s.value(QString("remote/history/%1/user").arg(i)).toString();
+        const QString port = s.value(QString("remote/history/%1/port").arg(i), 22).toString();
+        const QString mode = s.value(QString("remote/history/%1/mode").arg(i), "0").toString();
+        const QString auth = (mode == "1") ? "密钥" : "密码";
+        const QString note = QString("%1@%2:%3").arg(user, host, port);
+
+        const int row = m_remoteTable->rowCount();
+        m_remoteTable->insertRow(row);
+        m_remoteTable->setItem(row, 0, new QTableWidgetItem(host));
+        m_remoteTable->setItem(row, 1, new QTableWidgetItem(user));
+        m_remoteTable->setItem(row, 2, new QTableWidgetItem(port));
+        m_remoteTable->setItem(row, 3, new QTableWidgetItem(auth));
+        m_remoteTable->setItem(row, 4, new QTableWidgetItem(note));
+    }
+    m_remoteTable->resizeRowsToContents();
 }
