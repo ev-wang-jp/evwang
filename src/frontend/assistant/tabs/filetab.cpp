@@ -9,6 +9,7 @@
 
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QDebug>
 
 FileTab::FileTab(QWidget *parent)
     : QWidget(parent)
@@ -29,5 +30,12 @@ FileTab::FileTab(QWidget *parent)
     host->addTab(new RichTextTab(), "富文本文件");
     host->addTab(new DiffTab(), "文件对比");
     host->addTab(new PdfTab(), "PDF 文件");
+
+    // 子 tab 切换日志：崩溃时可从最后一条日志定位是哪个子页
+    connect(host, &QTabWidget::currentChanged, this, [host](int idx) {
+        qDebug("[FileTab] sub-tab switched to idx=%d title=%s",
+               idx, host->tabText(idx).toLocal8Bit().constData());
+    });
+
     root->addWidget(host);
 }

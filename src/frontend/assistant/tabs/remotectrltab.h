@@ -57,8 +57,14 @@ protected:
     void mouseMoveEvent(QMouseEvent *e) override;
     void mouseReleaseEvent(QMouseEvent *e) override;
     void focusInEvent(QFocusEvent *e) override;
+    void contextMenuEvent(QContextMenuEvent *e) override;
+    bool focusNextPrevChild(bool next) override;
 
 private:
+    QPoint cellAt(const QPoint &pos) const;
+    QString selectedText() const;
+    void clearSelection();
+
     IPty *m_pty = nullptr;
     ANSIParser *m_parser = nullptr;
     QFont m_font;
@@ -66,6 +72,10 @@ private:
     QTimer *m_flushTimer = nullptr;
     int m_cols = 80;
     int m_rows = 24;
+
+    bool m_selecting = false;
+    QPoint m_selStart;
+    QPoint m_selEnd;
 };
 
 class RemoteCtrlTab : public QWidget

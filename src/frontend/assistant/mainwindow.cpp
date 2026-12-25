@@ -29,6 +29,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QStyle>
+#include <QFile>
+#include <QTextStream>
+#include <QDateTime>
 #include <QFont>
 #include <QPainter>
 #include <QPixmap>
@@ -551,6 +554,8 @@ void MainWindow::buildTabAt(int idx)
     QWidget *placeholder = m_tabWidget->widget(idx);
     if (!placeholder || placeholder == w || w->parentWidget() == placeholder)
         return;
+    qDebug("[buildTabAt] idx=%d title=%s widget=%p placeholder=%p",
+           idx, m_factories[idx].title.toLocal8Bit().constData(), w, placeholder);
     // 把真实页面放入占位页的布局中替换内容，不增删 tab。
     // 不能用 removeTab(idx) + insertTab(idx,...) 原地替换：当 idx 恰好是当前页时，
     // removeTab 会先切走当前页并触发 currentChanged 重入 buildTabAt，重入层再次
@@ -560,6 +565,7 @@ void MainWindow::buildTabAt(int idx)
     lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(0);
     lay->addWidget(w);
+    qDebug("[buildTabAt] done idx=%d", idx);
 }
 
 // 授权通过后启动后台预热：延迟到窗口显示，再逐页预构建（构建过程不进主循环同步阻塞）
@@ -690,38 +696,56 @@ bool MainWindow::nativeEventFilter(const QByteArray &eventType, void *message, q
 }
 #endif
 
-// 只给大家说明：F2 全局钉住最后创建的浮动截图
+// F2 全局钉住最后一张截图
 void MainWindow::pinLatest()
 {
     for (int i = m_screenshotWidgets.size() - 1; i >= 0; --i) {
-        if (m_screenshotWidgets[i]) {
-            m_screenshotWidgets[i]->setPinned(!m_screenshotWidgets[i]->isPinned());
-            return;
-        }
+        if (!m_screenshotWidgets[i]) continue;
+        m_screenshotWidgets[i]->pinCurrent();
+        return;
     }
 }
 
 void MainWindow::doScreenshot()
 {
+    auto log = [](const QString &msg) {
+        QFile f("C:/evwang_screenshot_log.txt");
+        if (f.open(QIODevice::Append | QIODevice::Text)) {
+            QTextStream ts(&f);
+            ts << QDateTime::currentDateTime().toString("hh:mm:ss.zzz") << " " << msg << "\n";
+        }
+    };
+    log("doScreenshot START");
+
     QScreen *screen = QGuiApplication::primaryScreen();
-    if (!screen) return;
+    if (!screen) { log("no primary screen"); return; }
+    log(QString("screen geo: x=%1 y=%2 w=%3 h=%4")
+        .arg(screen->geometry().x()).arg(screen->geometry().y())
+        .arg(screen->geometry().width()).arg(screen->geometry().height()));
 
     QPixmap fullScreen = screen->grabWindow(0);
+    log(QString("grabWindow null=%1 size=%2 dpr=%3")
+        .arg(fullScreen.isNull()).arg(fullScreen.size().width()).arg(fullScreen.devicePixelRatio()));
 
-    // 清理已关闭的悬浮项
     m_screenshotWidgets.removeAll(nullptr);
+    log("cleaned null widgets");
 
-    // 新建独立的截图窗口，与已有浮动截图并存，互不影响
     ScreenshotWidget *w = new ScreenshotWidget(fullScreen);
+    log("widget constructed");
     connect(w, &ScreenshotWidget::dismissed, this, [this, w]() {
         int idx = m_screenshotWidgets.indexOf(w);
         if (idx >= 0)
             m_screenshotWidgets[idx] = nullptr;
     });
     m_screenshotWidgets.append(w);
+    log("appended to list");
+
     w->show();
+    log("show() done");
     w->raise();
+    log("raise() done");
     w->setFocus();
+    log("setFocus() done - END");
 }
 void MainWindow::onClipboardChanged()
 {

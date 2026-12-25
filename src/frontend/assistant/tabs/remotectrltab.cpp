@@ -24,6 +24,9 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QSizePolicy>
+#include <QApplication>
+#include <QClipboard>
+#include <QContextMenuEvent>
 
 static QColor ansiColor(quint8 idx)
 {
@@ -114,6 +117,22 @@ void TermScreen::paintEvent(QPaintEvent *)
                 painter.fillRect(px, py, charW, lineH, ansiColor(cell.bg));
             }
 
+            // 选中高亮
+            if (m_selecting) {
+                QPoint a = m_selStart, b = m_selEnd;
+                if (a.y() > b.y() || (a.y() == b.y() && a.x() > b.x())) {
+                    std::swap(a, b);
+                }
+                bool inSel = false;
+                if (y > a.y() && y < b.y()) inSel = true;
+                else if (y == a.y() && y == b.y()) inSel = (x >= a.x() && x <= b.x());
+                else if (y == a.y()) inSel = (x >= a.x());
+                else if (y == b.y()) inSel = (x <= b.x());
+                if (inSel) {
+                    painter.fillRect(px, py, charW, lineH, QColor(0x3a, 0x6e, 0xa5));
+                }
+            }
+
             if (cell.ch != ' ') {
                 QColor fg = (cell.fg == 0 || cell.fg == 7)
                     ? QColor(0xe6, 0xed, 0xf3)
@@ -148,6 +167,14 @@ void TermScreen::focusInEvent(QFocusEvent *e)
     update();
 }
 
+bool TermScreen::focusNextPrevChild(bool next)
+{
+    // 阻止 Qt 把 Tab/Shift+Tab 当作焦点切换键，让它们透传到 keyPressEvent
+    // 这样远端 shell 的 readline 才能收到 Tab 触发补全
+    Q_UNUSED(next);
+    return false;
+}
+
 void TermScreen::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
@@ -174,19 +201,104 @@ void TermScreen::wheelEvent(QWheelEvent *e)
     e->accept();
 }
 
+QPoint TermScreen::cellAt(const QPoint &pos) const
+{
+    const int charW = charWidth();
+    const int lineH = lineHeight();
+    int x = pos.x() / charW;
+    int y = pos.y() / lineH;
+    x = qBound(0, x, m_cols - 1);
+    y = qBound(0, y, m_rows - 1);
+    return QPoint(x, y);
+}
+
+QString TermScreen::selectedText() const
+{
+    if (!m_selecting || !m_parser) return QString();
+    QPoint a = m_selStart, b = m_selEnd;
+    if (a.y() > b.y() || (a.y() == b.y() && a.x() > b.x())) {
+        std::swap(a, b);
+    }
+    QString text;
+    for (int y = a.y(); y <= b.y(); ++y) {
+        int xStart = (y == a.y()) ? a.x() : 0;
+        int xEnd   = (y == b.y()) ? b.x() : m_cols - 1;
+        for (int x = xStart; x <= xEnd; ++x) {
+            auto cell = m_parser->cell(y, x);
+            text += QLatin1Char(cell.ch ? cell.ch : ' ');
+        }
+        if (y < b.y()) text += QLatin1Char('\n');
+    }
+    return text.trimmed();
+}
+
+void TermScreen::clearSelection()
+{
+    m_selecting = false;
+    update();
+}
+
 void TermScreen::mousePressEvent(QMouseEvent *e)
 {
-    e->accept();
     setFocus();
+    if (e->button() == Qt::LeftButton) {
+        m_selecting = true;
+        m_selStart = m_selEnd = cellAt(e->pos());
+        update();
+    } else if (e->button() == Qt::MiddleButton) {
+        // 中键粘贴 X11 惯例
+        const QString text = QApplication::clipboard()->text(QClipboard::Selection);
+        if (!text.isEmpty() && m_pty && m_pty->isRunning())
+            m_pty->write(text.toUtf8());
+    }
+    e->accept();
 }
 
 void TermScreen::mouseMoveEvent(QMouseEvent *e)
 {
+    if (m_selecting && (e->buttons() & Qt::LeftButton)) {
+        m_selEnd = cellAt(e->pos());
+        update();
+    }
     e->accept();
 }
 
 void TermScreen::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (e->button() == Qt::LeftButton && m_selecting) {
+        m_selEnd = cellAt(e->pos());
+        const QString text = selectedText();
+        if (!text.isEmpty()) {
+            QApplication::clipboard()->setText(text);
+            QApplication::clipboard()->setText(text, QClipboard::Selection);
+        }
+        // 不立即清除选择，让用户看到高亮；下次点击时清
+    }
+    e->accept();
+}
+
+void TermScreen::contextMenuEvent(QContextMenuEvent *e)
+{
+    QMenu menu(this);
+    QAction *copyAct = menu.addAction("复制");
+    QAction *pasteAct = menu.addAction("粘贴");
+    QAction *selAct = menu.addAction("清除选择");
+
+    copyAct->setEnabled(!selectedText().isEmpty());
+
+    connect(copyAct, &QAction::triggered, this, [this]() {
+        const QString text = selectedText();
+        if (!text.isEmpty())
+            QApplication::clipboard()->setText(text);
+    });
+    connect(pasteAct, &QAction::triggered, this, [this]() {
+        const QString text = QApplication::clipboard()->text();
+        if (!text.isEmpty() && m_pty && m_pty->isRunning())
+            m_pty->write(text.toUtf8());
+    });
+    connect(selAct, &QAction::triggered, this, &TermScreen::clearSelection);
+
+    menu.exec(e->globalPos());
     e->accept();
 }
 
@@ -199,11 +311,54 @@ void TermScreen::keyPressEvent(QKeyEvent *e)
     const bool shift = (e->modifiers() & Qt::ShiftModifier) != 0;
     const bool alt   = (e->modifiers() & Qt::AltModifier) != 0;
 
+    // Ctrl+Shift+C/V 走系统剪贴板（备选快捷键）
+    if (ctrl && shift && !alt) {
+        if (key == Qt::Key_C) {
+            const QString text = selectedText();
+            if (!text.isEmpty()) {
+                QApplication::clipboard()->setText(text);
+                clearSelection();
+            }
+            e->accept();
+            return;
+        }
+        if (key == Qt::Key_V) {
+            const QString text = QApplication::clipboard()->text();
+            if (!text.isEmpty())
+                m_pty->write(text.toUtf8());
+            e->accept();
+            return;
+        }
+    }
+
+    // Ctrl+C：智能行为——有选中文本则复制，否则发 SIGINT
+    // Ctrl+V：直接粘贴（不发 0x16，符合 Windows 用户肌肉记忆）
+    if (ctrl && !alt) {
+        if (key == Qt::Key_C) {
+            const QString text = selectedText();
+            if (!text.isEmpty()) {
+                QApplication::clipboard()->setText(text);
+                clearSelection();
+            } else {
+                m_pty->write(QByteArray(1, 0x03));
+            }
+            e->accept();
+            return;
+        }
+        if (key == Qt::Key_V) {
+            const QString text = QApplication::clipboard()->text();
+            if (!text.isEmpty())
+                m_pty->write(text.toUtf8());
+            e->accept();
+            return;
+        }
+    }
+
     if (ctrl && !alt) {
         char c = 0;
         switch (key) {
         case Qt::Key_A: c = 0x01; break; case Qt::Key_B: c = 0x02; break;
-        case Qt::Key_C: c = 0x03; break; case Qt::Key_D: c = 0x04; break;
+        case Qt::Key_D: c = 0x04; break;
         case Qt::Key_E: c = 0x05; break; case Qt::Key_F: c = 0x06; break;
         case Qt::Key_G: c = 0x07; break; case Qt::Key_H: c = 0x08; break;
         case Qt::Key_I: c = 0x09; break; case Qt::Key_J: c = 0x0a; break;
@@ -212,7 +367,7 @@ void TermScreen::keyPressEvent(QKeyEvent *e)
         case Qt::Key_O: c = 0x0f; break; case Qt::Key_P: c = 0x10; break;
         case Qt::Key_Q: c = 0x11; break; case Qt::Key_R: c = 0x12; break;
         case Qt::Key_S: c = 0x13; break; case Qt::Key_T: c = 0x14; break;
-        case Qt::Key_U: c = 0x15; break; case Qt::Key_V: c = 0x16; break;
+        case Qt::Key_U: c = 0x15; break;
         case Qt::Key_W: c = 0x17; break; case Qt::Key_X: c = 0x18; break;
         case Qt::Key_Y: c = 0x19; break; case Qt::Key_Z: c = 0x1a; break;
         default: break;
@@ -464,6 +619,9 @@ void RemoteCtrlTab::connectRemote()
     args = SshClient::appendPlinkPassword(client, args, m_passEdit->text());
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // 设置 TERM 让远端 readline/termcap 正确工作（Tab 补全、方向键、行编辑）
+    env.insert("TERM", "xterm-256color");
+    env.insert("LANG", "en_US.UTF-8");
     const QString passFile = SshClient::applyPasswordEnv(client, env, m_passEdit->text());
 
     m_parser->reset();
