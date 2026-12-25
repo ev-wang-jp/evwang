@@ -462,13 +462,13 @@ void UserTab::doSendSms()
 
 void UserTab::onSmsSent(bool ok, const QString &mockCode)
 {
+    Q_UNUSED(mockCode);
     if (!ok) {
         // 发送失败：终止倒计时，允许立即重试
         resetSmsCountdown();
         return;
     }
-    if (!mockCode.isEmpty() && m_smsEdit)
-        m_smsEdit->setText(mockCode);
+    // 验证码由用户手动输入，不自动填充
 }
 
 void UserTab::onSmsCountdown()
