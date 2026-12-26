@@ -108,7 +108,7 @@ void VideoHandler::registerRoutes(http::Router& router) {
 
     router.add("GET", "/api/v1/videos/stream", Handler([](const http::Request& req) {
         // 从 query 拿一次性播放 token（浏览器 video 标签不会带 Authorization 头）
-        std::string token = req.query("token");
+        std::string token = req.queryValue("token");
         if (token.empty()) return http::Response::json(401, R"({"code":401,"message":"缺少播放凭证"})");
 
         auth::JwtClaims claims;
@@ -132,8 +132,9 @@ void VideoHandler::registerRoutes(http::Router& router) {
 
         // 强制必须带 Range 头：没有 Range 说明是在整文件下载，直接拒绝
         // 例外：带 download=1 参数时允许整文件下载（已在主服务扣费）
-        std::string rangeHeader = req.header("Range");
-        std::string downloadFlag = req.query("download");
+        std::string rangeHeader;
+        req.header("range", rangeHeader);
+        std::string downloadFlag = req.queryValue("download");
         bool allowDownload = (downloadFlag == "1");
         if ((rangeHeader.empty() || rangeHeader.substr(0, 6) != "bytes=") && !allowDownload) {
             return http::Response::json(403, R"({"code":403,"message":"禁止整文件下载"})");
@@ -171,16 +172,14 @@ void VideoHandler::registerRoutes(http::Router& router) {
         if (allowDownload && rangeHeader.empty()) {
             // 整文件下载：200 + attachment，浏览器保存而非播放
             res.status = 200;
-            res.headers["Content-Type"] = "video/mp4";
-            res.headers["Content-Length"] = std::to_string(fileSize);
-            res.headers["Content-Disposition"] = "attachment; filename=\"" + filename + "\"";
+            res.content_type = "video/mp4";
+            res.setHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
         } else {
             // 流式播放：206 Partial Content
             res.status = 206;
-            res.headers["Content-Type"] = "video/mp4";
-            res.headers["Content-Length"] = std::to_string(length);
-            res.headers["Accept-Ranges"] = "bytes";
-            res.headers["Content-Range"] = "bytes " + std::to_string(start) + "-" + std::to_string(end) + "/" + std::to_string(fileSize);
+            res.content_type = "video/mp4";
+            res.setHeader("Accept-Ranges", "bytes");
+            res.setHeader("Content-Range", "bytes " + std::to_string(start) + "-" + std::to_string(end) + "/" + std::to_string(fileSize));
         }
         res.body = buffer;
         return res;
