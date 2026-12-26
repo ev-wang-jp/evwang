@@ -410,7 +410,8 @@ int main(int argc, char *argv[])
     ));
 
     MainWindow w;
-    // 默认不显示窗口，仅显示托盘图标
-
+    // 启动即显示主窗口，避免静默驻留托盘被误认为"打开软件即卡住"。
+    // 用户仍可通过关闭按钮隐藏到托盘，用 F5 / 托盘双击调出。
+    w.show();
     return QApplication::exec();
 }

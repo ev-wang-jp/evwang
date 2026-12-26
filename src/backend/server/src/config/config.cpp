@@ -59,11 +59,6 @@ bool Config::load(const std::string& path) {
         else if (key == "jwt_refresh_ttl") jwt_refresh_ttl = std::stol(val);
         else if (key == "max_login_fail") max_login_fail = std::stoi(val);
         else if (key == "lock_minutes") lock_minutes = std::stoi(val);
-        else if (key == "db.host") db.host = val;
-        else if (key == "db.port") db.port = std::stoi(val);
-        else if (key == "db.user") db.user = val;
-        else if (key == "db.password") db.password = val;
-        else if (key == "db.database") db.database = val;
         else if (key == "http.bind") http.bind = val;
         else if (key == "http.port") http.port = std::stoi(val);
         else if (key == "http.static_root") http.static_root = val;

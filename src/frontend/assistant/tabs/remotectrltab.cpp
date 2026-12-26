@@ -751,6 +751,14 @@ void RemoteCtrlTab::resizeEvent(QResizeEvent *event)
     QWidget::resizeEvent(event);
 }
 
+void RemoteCtrlTab::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    // 每次显示都重读共享连接记录：在「工具 → 设置 → 远程」新增/删除后立即可见
+    loadRecords();
+    refreshRecordList();
+}
+
 bool RemoteCtrlTab::eventFilter(QObject *obj, QEvent *event)
 {
     Q_UNUSED(obj);
@@ -760,19 +768,7 @@ bool RemoteCtrlTab::eventFilter(QObject *obj, QEvent *event)
 
 void RemoteCtrlTab::loadRecords()
 {
-    m_records.clear();
-    QSettings s;
-    const int n = s.value("remote/ctrl/count", 0).toInt();
-    for (int i = 0; i < n; ++i) {
-        SshConnectionRecord r;
-        r.host = s.value(QString("remote/ctrl/%1/host").arg(i)).toString();
-        r.user = s.value(QString("remote/ctrl/%1/user").arg(i)).toString();
-        r.port = s.value(QString("remote/ctrl/%1/port").arg(i), 22).toInt();
-        r.pass = s.value(QString("remote/ctrl/%1/pass").arg(i)).toString();
-        r.keyFile = s.value(QString("remote/ctrl/%1/key").arg(i)).toString();
-        if (!r.host.isEmpty())
-            m_records.append(r);
-    }
+    m_records = RemoteRecords::load();
 }
 
 void RemoteCtrlTab::refreshRecordList()
@@ -801,17 +797,7 @@ void RemoteCtrlTab::saveRecord()
     m_records.append(nr);
     m_records.append(rest);
 
-    QSettings s;
-    s.setValue("remote/ctrl/count", m_records.size());
-    for (int i = 0; i < m_records.size(); ++i) {
-        const auto &r = m_records.at(i);
-        s.setValue(QString("remote/ctrl/%1/host").arg(i), r.host);
-        s.setValue(QString("remote/ctrl/%1/user").arg(i), r.user);
-        s.setValue(QString("remote/ctrl/%1/port").arg(i), r.port);
-        s.setValue(QString("remote/ctrl/%1/pass").arg(i), r.pass);
-        s.setValue(QString("remote/ctrl/%1/key").arg(i), r.keyFile);
-    }
-    s.sync();
+    RemoteRecords::save(m_records);
     refreshRecordList();
 }
 
@@ -838,17 +824,6 @@ void RemoteCtrlTab::removeCurrentRecord()
     const int row = m_recordList->currentRow();
     if (row < 0 || row >= m_records.size()) return;
     m_records.removeAt(row);
-
-    QSettings s;
-    s.setValue("remote/ctrl/count", m_records.size());
-    for (int i = 0; i < m_records.size(); ++i) {
-        const auto &r = m_records.at(i);
-        s.setValue(QString("remote/ctrl/%1/host").arg(i), r.host);
-        s.setValue(QString("remote/ctrl/%1/user").arg(i), r.user);
-        s.setValue(QString("remote/ctrl/%1/port").arg(i), r.port);
-        s.setValue(QString("remote/ctrl/%1/pass").arg(i), r.pass);
-        s.setValue(QString("remote/ctrl/%1/key").arg(i), r.keyFile);
-    }
-    s.sync();
+    RemoteRecords::save(m_records);
     refreshRecordList();
 }

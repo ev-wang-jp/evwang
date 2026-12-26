@@ -54,6 +54,42 @@
 #include <QStringList>
 #include <functional>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
+// 非阻塞剪贴板读取：OpenClipboard 抢不到立即失败返回，绝不重试。
+// QClipboard::text() 在剪贴板被其它进程独占时会走 Windows 重试路径，
+// 反复打印 "Retrying to obtain clipboard" 并长时间阻塞主线程——
+// 启动阶段读到它，就会表现为"打开软件就卡住、根本点不了"。
+static QString clipboardTextFast()
+{
+#ifdef Q_OS_WIN
+    if (!OpenClipboard(nullptr))
+        return QString();
+    QString result;
+    if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+            if (const wchar_t *p = static_cast<const wchar_t *>(GlobalLock(h))) {
+                result = QString::fromWCharArray(p);
+                GlobalUnlock(h);
+            }
+        }
+    } else if (IsClipboardFormatAvailable(CF_TEXT)) {
+        if (HANDLE h = GetClipboardData(CF_TEXT)) {
+            if (const char *p = static_cast<const char *>(GlobalLock(h))) {
+                result = QString::fromLocal8Bit(p);
+                GlobalUnlock(h);
+            }
+        }
+    }
+    CloseClipboard();
+    return result;
+#else
+    return QApplication::clipboard()->text();
+#endif
+}
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
@@ -91,7 +127,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(QApplication::clipboard(), &QClipboard::dataChanged,
             this, &MainWindow::onClipboardChanged);
-    m_clipHistory << QApplication::clipboard()->text();
+    // 启动时读剪贴板推迟到事件循环运行之后再执行，并走 OpenClipboard
+    // 立即失败的非阻塞路径：即使剪贴板此刻被其它进程独占，也不会阻塞启动。
+    QTimer::singleShot(0, this, [this]() {
+        const QString txt = clipboardTextFast();
+        if (!txt.isEmpty())
+            m_clipHistory << txt;
+    });
 
 #ifdef Q_OS_WIN
     qApp->installNativeEventFilter(this);
@@ -364,6 +406,15 @@ void MainWindow::createTabs()
                 infoLabel->setStyleSheet("color:#3fb950;font-size:12px;");
             }
         };
+        // 每次切回登录页就重新读取配置，保证「设置」里新添加/删除的连接即时生效
+        QObject::connect(root, &QStackedWidget::currentChanged, root,
+                         [root, loadHistory](int idx) {
+            if (idx == 0)
+                loadHistory();
+        });
+        // 注册到最外层：切回「远程」根 tab（无论登录页是否已构建）时也强制刷新，
+        // 解决“先在设置里添加连接、回来却看不到”的问题。
+        m_remoteHistoryReload = loadHistory;
 
         auto doConnect = [this, root, sessionsTabs, connBox, loadHistory, connInfo]() {
             const int selIdx = connBox->currentIndex();
@@ -515,6 +566,9 @@ void MainWindow::createTabs()
         if (idx < 0 || idx >= static_cast<int>(m_factories.size()))
             return;
         buildTabAt(idx);
+        // 切回「远程」tab 时重载历史连接（设置页新增/删除后立即可见）
+        if (m_remoteHistoryReload && m_factories[idx].title == QLatin1String("远程"))
+            m_remoteHistoryReload();
         // 系统页（索引 1）首次展示时延迟采样，避免进入时同步阻塞 UI
         if (idx == 1 && !sysRefreshed) {
             sysRefreshed = true;
@@ -749,7 +803,8 @@ void MainWindow::doScreenshot()
 }
 void MainWindow::onClipboardChanged()
 {
-    QString txt = QApplication::clipboard()->text();
+    // 同样走非阻塞路径：剪贴板被独占时立即返回空，避免卡死主线程
+    const QString txt = clipboardTextFast();
     if (txt.isEmpty())
         return;
     m_clipHistory.removeAll(txt);

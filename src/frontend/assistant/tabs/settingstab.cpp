@@ -16,12 +16,41 @@
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QFormLayout>
+#include <QStackedWidget>
+#include <QStyledItemDelegate>
 #include <QTimer>
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QSettings>
 #include <QDialog>
 #include <QDialogButtonBox>
+
+namespace {
+// 认证方式列使用下拉编辑（密码 / 密钥），提交时以文本写入单元格，由表格统一持久化
+class AuthModeDelegate : public QStyledItemDelegate
+{
+public:
+    explicit AuthModeDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &,
+                          const QModelIndex &) const override
+    {
+        auto *cb = new QComboBox(parent);
+        cb->addItems({"密码", "密钥"});
+        return cb;
+    }
+    void setEditorData(QWidget *editor, const QModelIndex &index) const override
+    {
+        if (auto *cb = qobject_cast<QComboBox *>(editor))
+            cb->setCurrentText(index.data().toString());
+    }
+    void setModelData(QWidget *editor, QAbstractItemModel *model,
+                      const QModelIndex &index) const override
+    {
+        if (auto *cb = qobject_cast<QComboBox *>(editor))
+            model->setData(index, cb->currentText());
+    }
+};
+}
 
 SettingsTab::SettingsTab(QWidget *parent)
     : QWidget(parent)
@@ -445,12 +474,21 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
         "border-right:1px solid #21262d;border-bottom:1px solid #30363d;}"
         "QTableWidget::item{padding:6px;}"
         "QTableWidget::item:selected{background:#26466e;color:#fff;}");
+    m_remoteTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_remoteTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_remoteTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+    m_remoteTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    m_remoteTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_remoteTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
     m_remoteTable->setHorizontalHeaderLabels({"主机 IP", "用户名", "端口", "认证方式", "备注"});
     m_remoteTable->verticalHeader()->setVisible(false);
-    m_remoteTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_remoteTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    // 可编辑：双击单元格即可修改；认证方式列以下拉选择；修改后自动回写配置
+    m_remoteTable->setEditTriggers(QAbstractItemView::DoubleClicked
+                                   | QAbstractItemView::EditKeyPressed);
+    m_remoteTable->setItemDelegateForColumn(3, new AuthModeDelegate(m_remoteTable));
+    connect(m_remoteTable, &QTableWidget::cellChanged, this,
+            [this](int, int) { commitRemoteTableEdits(); });
     m_remoteTable->setMinimumHeight(200);
     m_remoteTable->setAlternatingRowColors(true);
     m_remoteTable->setStyleSheet(m_remoteTable->styleSheet() +
@@ -519,10 +557,51 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
         portBox->setValue(22);
         form->addRow("端口:", portBox);
 
+        auto *authBox = new QComboBox();
+        authBox->addItems({"密码", "密钥"});
+        authBox->setStyleSheet("QComboBox{background:#14191f;color:#e6edf5;border:1px solid #2a333d;"
+            "border-radius:6px;padding:0 10px;font-size:14px;min-height:34px;}"
+            "QComboBox:focus{border-color:#4a9eff;}"
+            "QComboBox QAbstractItemView{background:#14191f;color:#e6edf5;"
+            "border:1px solid #2a333d;selection-background-color:#26466e;}");
+        form->addRow("认证方式:", authBox);
+
+        // 认证方式与凭证输入区域联动：密码认证只显示密码框，密钥认证只显示私钥路径框
+        auto *credStack = new QStackedWidget();
+        auto *pwdPage = new QWidget();
+        pwdPage->setStyleSheet("background:transparent;");
+        auto *pwdLay = new QVBoxLayout(pwdPage);
+        pwdLay->setContentsMargins(0, 0, 0, 0);
+        pwdLay->setSpacing(6);
         auto *passEdit = new QLineEdit();
         passEdit->setEchoMode(QLineEdit::Password);
-        passEdit->setPlaceholderText("密码（密钥认证可留空）");
-        form->addRow("密码:", passEdit);
+        passEdit->setPlaceholderText("输入目标主机的登录密码");
+        auto *pwdHint = new QLabel("密码认证：使用账号 + 密码登录");
+        pwdHint->setStyleSheet("color:#8b95a1;font-size:11px;");
+        pwdLay->addWidget(passEdit);
+        pwdLay->addWidget(pwdHint);
+
+        auto *keyPage = new QWidget();
+        keyPage->setStyleSheet("background:transparent;");
+        auto *keyLay = new QVBoxLayout(keyPage);
+        keyLay->setContentsMargins(0, 0, 0, 0);
+        keyLay->setSpacing(6);
+        auto *keyEdit = new QLineEdit();
+        keyEdit->setPlaceholderText("私钥文件路径，如 C:\\Users\\xx\\.ssh\\id_rsa");
+        auto *keyHint = new QLabel("密钥认证：选择 OpenSSH 私钥文件");
+        keyHint->setStyleSheet("color:#8b95a1;font-size:11px;");
+        keyLay->addWidget(keyEdit);
+        keyLay->addWidget(keyHint);
+
+        credStack->addWidget(pwdPage);
+        credStack->addWidget(keyPage);
+        form->addRow(credStack);
+        connect(authBox, &QComboBox::currentIndexChanged, credStack,
+                &QStackedWidget::setCurrentIndex);
+
+        auto *noteEdit = new QLineEdit();
+        noteEdit->setPlaceholderText("可选，方便识别（如：办公室文件服务器）");
+        form->addRow("备注:", noteEdit);
 
         lay->addLayout(form);
 
@@ -547,7 +626,6 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
         if (host.isEmpty()) return;
         const QString user = userEdit->text().trimmed();
         const int port = portBox->value();
-        const QString pass = passEdit->text();
 
         QSettings s;
         QList<QStringList> rows;
@@ -560,9 +638,14 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
             rows.append({h, u, QString::number(p),
                          s.value(QString("remote/history/%1/pass").arg(i)).toString(),
                          s.value(QString("remote/history/%1/mode").arg(i)).toString(),
-                         s.value(QString("remote/history/%1/key").arg(i)).toString()});
+                         s.value(QString("remote/history/%1/key").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/note").arg(i)).toString()});
         }
-        rows.prepend({host, user, QString::number(port), pass, "0", ""});
+        const bool useKey = authBox->currentIndex() == 1;
+        const QString pass = useKey ? QString() : passEdit->text();
+        const QString key  = useKey ? keyEdit->text().trimmed() : QString();
+        rows.prepend({host, user, QString::number(port), pass,
+                      useKey ? "1" : "0", key, noteEdit->text().trimmed()});
         s.setValue("remote/history/count", rows.size());
         for (int i = 0; i < rows.size(); ++i) {
             const QStringList &r = rows.at(i);
@@ -572,6 +655,7 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
             s.setValue(QString("remote/history/%1/pass").arg(i), r.at(3));
             s.setValue(QString("remote/history/%1/mode").arg(i), r.at(4));
             s.setValue(QString("remote/history/%1/key").arg(i), r.at(5));
+            s.setValue(QString("remote/history/%1/note").arg(i), r.size() > 6 ? r.at(6) : QString());
         }
         s.sync();
         refreshRemoteConfigTable();
@@ -593,7 +677,8 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
                          s.value(QString("remote/history/%1/port").arg(i)).toString(),
                          s.value(QString("remote/history/%1/pass").arg(i)).toString(),
                          s.value(QString("remote/history/%1/mode").arg(i)).toString(),
-                         s.value(QString("remote/history/%1/key").arg(i)).toString()});
+                         s.value(QString("remote/history/%1/key").arg(i)).toString(),
+                         s.value(QString("remote/history/%1/note").arg(i)).toString()});
         }
         s.setValue("remote/history/count", rows.size());
         for (int i = 0; i < rows.size(); ++i) {
@@ -604,6 +689,7 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
             s.setValue(QString("remote/history/%1/pass").arg(i), r.at(3));
             s.setValue(QString("remote/history/%1/mode").arg(i), r.at(4));
             s.setValue(QString("remote/history/%1/key").arg(i), r.at(5));
+            s.setValue(QString("remote/history/%1/note").arg(i), r.size() > 6 ? r.at(6) : QString());
         }
         s.sync();
         refreshRemoteConfigTable();
@@ -615,27 +701,78 @@ void SettingsTab::buildRemoteConfigManager(QVBoxLayout *target)
 void SettingsTab::refreshRemoteConfigTable()
 {
     if (!m_remoteTable) return;
+    m_remoteBuildingTable = true;
     m_remoteTable->setRowCount(0);
     QSettings s;
-    bool ok = false;
-    const int n = s.value("remote/history/count", 0).toInt(&ok);
-    if (!ok || n < 0 || n > 100) return;
-    for (int i = 0; i < n; ++i) {
-        const QString host = s.value(QString("remote/history/%1/host").arg(i)).toString();
-        if (host.isEmpty()) continue;
-        const QString user = s.value(QString("remote/history/%1/user").arg(i)).toString();
-        const QString port = s.value(QString("remote/history/%1/port").arg(i), 22).toString();
-        const QString mode = s.value(QString("remote/history/%1/mode").arg(i), "0").toString();
-        const QString auth = (mode == "1") ? "密钥" : "密码";
-        const QString note = QString("%1@%2:%3").arg(user, host, port);
+    const int n = s.value("remote/history/count", 0).toInt();
+    if (n > 0 && n <= 100) {
+        for (int i = 0; i < n; ++i) {
+            const QString host = s.value(QString("remote/history/%1/host").arg(i)).toString();
+            if (host.isEmpty()) continue;
+            const QString user = s.value(QString("remote/history/%1/user").arg(i)).toString();
+            const QString port = s.value(QString("remote/history/%1/port").arg(i), 22).toString();
+            const QString mode = s.value(QString("remote/history/%1/mode").arg(i), "0").toString();
+            const QString note = s.value(QString("remote/history/%1/note").arg(i)).toString();
+            const QString auth = (mode == "1") ? "密钥" : "密码";
+            const QString noteText = note.isEmpty()
+                ? QString("%1@%2:%3").arg(user, host, port)
+                : note;
 
-        const int row = m_remoteTable->rowCount();
-        m_remoteTable->insertRow(row);
-        m_remoteTable->setItem(row, 0, new QTableWidgetItem(host));
-        m_remoteTable->setItem(row, 1, new QTableWidgetItem(user));
-        m_remoteTable->setItem(row, 2, new QTableWidgetItem(port));
-        m_remoteTable->setItem(row, 3, new QTableWidgetItem(auth));
-        m_remoteTable->setItem(row, 4, new QTableWidgetItem(note));
+            const int row = m_remoteTable->rowCount();
+            m_remoteTable->insertRow(row);
+            m_remoteTable->setItem(row, 0, new QTableWidgetItem(host));
+            m_remoteTable->setItem(row, 1, new QTableWidgetItem(user));
+            m_remoteTable->setItem(row, 2, new QTableWidgetItem(port));
+            m_remoteTable->setItem(row, 3, new QTableWidgetItem(auth));
+            auto *noteItem = new QTableWidgetItem(noteText);
+            noteItem->setFlags(noteItem->flags() & ~Qt::ItemIsEditable);
+            m_remoteTable->setItem(row, 4, noteItem);
+        }
     }
+    m_remoteBuildingTable = false;
     m_remoteTable->resizeRowsToContents();
+}
+
+// 表格内直接编辑后回写配置：仅读表头可见列；密码/私钥等敏感字段原索引保留
+void SettingsTab::commitRemoteTableEdits()
+{
+    if (!m_remoteTable || m_remoteBuildingTable)
+        return;
+    m_remoteBuildingTable = true;
+    QSettings s;
+    const int rows = m_remoteTable->rowCount();
+    QList<QStringList> out;
+    for (int i = 0; i < rows; ++i) {
+        const auto *itemHost = m_remoteTable->item(i, 0);
+        if (!itemHost) continue;
+        const QString host = itemHost->text().trimmed();
+        if (host.isEmpty()) continue;
+        const QString user = m_remoteTable->item(i, 1) ? m_remoteTable->item(i, 1)->text().trimmed() : QString();
+        int port = m_remoteTable->item(i, 2) ? m_remoteTable->item(i, 2)->text().toInt() : 22;
+        if (port < 1 || port > 65535) port = 22;
+        const QString authTxt = m_remoteTable->item(i, 3) ? m_remoteTable->item(i, 3)->text().trimmed() : QString();
+        const QString mode = (authTxt == "密钥") ? "1" : "0";
+        const QString pass = s.value(QString("remote/history/%1/pass").arg(i)).toString();
+        const QString key = s.value(QString("remote/history/%1/key").arg(i)).toString();
+        const QString storedNote = s.value(QString("remote/history/%1/note").arg(i)).toString();
+        const QString derivedNote = user.isEmpty() ? host : QString("%1@%2:%3").arg(user, host).arg(port);
+        // 备注未填写过则跟随主机/用户名/端口派生，避免改完主机后备注还是旧地址
+        const QString note = storedNote.isEmpty() ? derivedNote
+                                                  : s.value(QString("remote/history/%1/note").arg(i)).toString();
+        out.append({host, user, QString::number(port), pass, mode, key, note});
+    }
+    m_remoteBuildingTable = false;
+    s.setValue("remote/history/count", out.size());
+    for (int i = 0; i < out.size(); ++i) {
+        const QStringList &r = out.at(i);
+        s.setValue(QString("remote/history/%1/host").arg(i), r.at(0));
+        s.setValue(QString("remote/history/%1/user").arg(i), r.at(1));
+        s.setValue(QString("remote/history/%1/port").arg(i), r.at(2).toInt());
+        s.setValue(QString("remote/history/%1/pass").arg(i), r.at(3));
+        s.setValue(QString("remote/history/%1/mode").arg(i), r.at(4));
+        s.setValue(QString("remote/history/%1/key").arg(i), r.at(5));
+        s.setValue(QString("remote/history/%1/note").arg(i), r.at(6));
+    }
+    s.sync();
+    refreshRemoteConfigTable();
 }

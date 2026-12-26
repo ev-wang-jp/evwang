@@ -11,6 +11,7 @@
 #include <QKeyEvent>
 #include <QWheelEvent>
 #include <QScrollBar>
+#include <QSettings>
 
 class IPty;
 class ANSIParser;
@@ -18,6 +19,7 @@ class QPainter;
 class QMouseEvent;
 class QFocusEvent;
 class QPaintEvent;
+class QShowEvent;
 
 struct SshConnectionRecord {
     QString host;
@@ -26,6 +28,125 @@ struct SshConnectionRecord {
     QString pass;
     QString keyFile;
 };
+
+// 统一连接记录存取：全部读写 remote/history/*（与「工具→设置→远程」、
+// 「远程」登录页共享同一份），兼容旧键 remote/ctrl/*、remote/sftp/* 的一次性迁移。
+namespace RemoteRecords {
+
+inline QList<SshConnectionRecord> load()
+{
+    QList<SshConnectionRecord> out;
+    QSettings s;
+    const int n = s.value("remote/history/count", 0).toInt();
+    for (int i = 0; i < n; ++i) {
+        SshConnectionRecord r;
+        r.host = s.value(QString("remote/history/%1/host").arg(i)).toString();
+        r.user = s.value(QString("remote/history/%1/user").arg(i)).toString();
+        r.port = s.value(QString("remote/history/%1/port").arg(i), 22).toInt();
+        r.pass = s.value(QString("remote/history/%1/pass").arg(i)).toString();
+        const int mode = s.value(QString("remote/history/%1/mode").arg(i), 0).toInt();
+        r.keyFile = (mode == 1)
+                        ? s.value(QString("remote/history/%1/key").arg(i)).toString()
+                        : QString();
+        if (!r.host.isEmpty())
+            out.append(r);
+    }
+    if (out.isEmpty()) {
+        // 旧键一次性迁移：终端 remote/ctrl、传输 remote/sftp
+        bool hasLegacy = false;
+        QList<SshConnectionRecord> legacy;
+        const int cn = s.value("remote/ctrl/count", 0).toInt();
+        for (int i = 0; i < cn; ++i) {
+            SshConnectionRecord r;
+            r.host = s.value(QString("remote/ctrl/%1/host").arg(i)).toString();
+            r.user = s.value(QString("remote/ctrl/%1/user").arg(i)).toString();
+            r.port = s.value(QString("remote/ctrl/%1/port").arg(i), 22).toInt();
+            r.pass = s.value(QString("remote/ctrl/%1/pass").arg(i)).toString();
+            r.keyFile = s.value(QString("remote/ctrl/%1/key").arg(i)).toString();
+            if (!r.host.isEmpty())
+                legacy.append(r);
+        }
+        const int sn = s.value("remote/sftp/count", 0).toInt();
+        for (int i = 0; i < sn; ++i) {
+            SshConnectionRecord r;
+            r.host = s.value(QString("remote/sftp/%1/host").arg(i)).toString();
+            r.user = s.value(QString("remote/sftp/%1/user").arg(i)).toString();
+            r.port = s.value(QString("remote/sftp/%1/port").arg(i), 22).toInt();
+            r.pass = s.value(QString("remote/sftp/%1/pass").arg(i)).toString();
+            if (!r.host.isEmpty())
+                legacy.append(r);
+        }
+        if (!legacy.isEmpty()) {
+            hasLegacy = true;
+            out = legacy;
+            // 去重：按 host+user+port
+            QList<SshConnectionRecord> uni;
+            for (const auto &r : out) {
+                bool dup = false;
+                for (const auto &u : uni) {
+                    if (u.host == r.host && u.user == r.user && u.port == r.port) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup)
+                    uni.append(r);
+            }
+            out = uni;
+        }
+        if (hasLegacy) {
+            QSettings s2;
+            s2.setValue("remote/history/count", out.size());
+            for (int i = 0; i < out.size(); ++i) {
+                const auto &r = out.at(i);
+                s2.setValue(QString("remote/history/%1/host").arg(i), r.host);
+                s2.setValue(QString("remote/history/%1/user").arg(i), r.user);
+                s2.setValue(QString("remote/history/%1/port").arg(i), r.port);
+                s2.setValue(QString("remote/history/%1/pass").arg(i), r.pass);
+                s2.setValue(QString("remote/history/%1/mode").arg(i), r.keyFile.isEmpty() ? 0 : 1);
+                s2.setValue(QString("remote/history/%1/key").arg(i), r.keyFile);
+                s2.setValue(QString("remote/history/%1/note").arg(i), QString());
+            }
+            s2.remove(QStringLiteral("remote/ctrl"));
+            s2.remove(QStringLiteral("remote/sftp"));
+            s2.sync();
+        }
+    }
+    return out;
+}
+
+inline void save(const QList<SshConnectionRecord> &recs)
+{
+    QSettings s;
+    // 保留已有备注（note）：按 host+user+port 匹配旧记录
+    QMap<QString, QString> oldNotes;
+    const int on = s.value("remote/history/count", 0).toInt();
+    for (int i = 0; i < on; ++i) {
+        const QString nh = s.value(QString("remote/history/%1/host").arg(i)).toString();
+        const QString nu = s.value(QString("remote/history/%1/user").arg(i)).toString();
+        const int np = s.value(QString("remote/history/%1/port").arg(i), 22).toInt();
+        if (!nh.isEmpty())
+            oldNotes.insert(QString("%1|%2|%3").arg(nu, nh).arg(np),
+                            s.value(QString("remote/history/%1/note").arg(i)).toString());
+    }
+    s.setValue("remote/history/count", recs.size());
+    for (int i = 0; i < recs.size(); ++i) {
+        const auto &r = recs.at(i);
+        s.setValue(QString("remote/history/%1/host").arg(i), r.host);
+        s.setValue(QString("remote/history/%1/user").arg(i), r.user);
+        s.setValue(QString("remote/history/%1/port").arg(i), r.port);
+        s.setValue(QString("remote/history/%1/pass").arg(i), r.pass);
+        s.setValue(QString("remote/history/%1/mode").arg(i), r.keyFile.isEmpty() ? 0 : 1);
+        s.setValue(QString("remote/history/%1/key").arg(i), r.keyFile);
+        s.setValue(QString("remote/history/%1/note").arg(i),
+                    oldNotes.value(QString("%1|%2|%3").arg(r.user, r.host).arg(r.port)));
+    }
+    s.remove(QStringLiteral("remote/ctrl"));
+    s.remove(QStringLiteral("remote/sftp"));
+    s.sync();
+}
+
+}  // namespace RemoteRecords
 
 class TermScreen : public QWidget
 {
@@ -94,6 +215,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:

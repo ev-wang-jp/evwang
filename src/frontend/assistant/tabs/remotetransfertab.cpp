@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QFont>
+#include <QFontMetrics>
 #include <QStyle>
 #include <QDebug>
 #include <QSettings>
@@ -18,7 +19,57 @@
 #include <QMessageBox>
 #include <QInputDialog>
 #include <QDir>
+#include <QFile>
 #include <QCoreApplication>
+#include <QSizePolicy>
+#include <algorithm>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+// 读取指定进程的用户态+内核态累计 CPU 时间（毫秒）。失败返回 false。
+static bool winProcessCpuMs(qint64 pid, qint64 *outTotalMs)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h)
+        return false;
+    FILETIME ct, et, kt, ut;
+    const BOOL ok = GetProcessTimes(h, &ct, &et, &kt, &ut);
+    CloseHandle(h);
+    if (!ok)
+        return false;
+    const auto ftToMs = [](const FILETIME &f) -> qint64 {
+        ULARGE_INTEGER u;
+        u.LowPart = f.dwLowDateTime;
+        u.HighPart = f.dwHighDateTime;
+        return (qint64)(u.QuadPart / 10000);
+    };
+    *outTotalMs = ftToMs(kt) + ftToMs(ut);
+    return true;
+}
+
+// 读取指定进程累计 IO 字节数（读/写）。失败返回 false。
+static bool winProcessIoBytes(qint64 pid, qint64 *outRead, qint64 *outWrite)
+{
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h)
+        return false;
+    IO_COUNTERS io;
+    const BOOL ok = GetProcessIoCounters(h, &io);
+    CloseHandle(h);
+    if (!ok)
+        return false;
+    *outRead = (qint64)io.ReadTransferCount;
+    *outWrite = (qint64)io.WriteTransferCount;
+    return true;
+}
+#endif
+
+// 并发传输任务上限（对标 XFTP 的多线程传输）
+static constexpr int kMaxConcurrentTasks = 4;
+// 挂起看门狗阈值：在线传输时 CPU 与 IO 都在持续变化；
+// 只有两者在同一采样期内都完全静止才累计，满 90 秒才判定挂起。
+static constexpr int kControlWatchdogIdleSecs = 90;
+static constexpr int kTaskWatchdogIdleSecs = 90;
 
 RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     : QWidget(parent)
@@ -138,10 +189,23 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     m_localView->setModel(m_localModel);
     m_localView->setRootIndex(m_localModel->index(QDir::homePath()));
     m_localView->header()->setSectionResizeMode(QHeaderView::Interactive);
-    m_localView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_localView->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_localView->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_localView->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_localView->header()->setStretchLastSection(false);
+    m_localView->header()->setMinimumSectionSize(50);
+    m_localView->header()->resizeSection(0, 340);
+    m_localView->header()->resizeSection(1, 90);
+    m_localView->header()->resizeSection(2, 110);
+    m_localView->header()->resizeSection(3, 150);
+    connect(m_localModel, &QFileSystemModel::directoryLoaded,
+            this, [this](const QString &) {
+        QFontMetrics fm(m_localView->font());
+        int w = 340;
+        const QModelIndex root = m_localView->rootIndex();
+        for (int row = 0, n = m_localModel->rowCount(root); row < n; ++row) {
+            w = qMax(w, fm.horizontalAdvance(m_localModel->index(row, 0, root).data().toString()) + 28);
+        }
+        m_localView->header()->resizeSection(0, qMin(w, 900));
+        m_localView->viewport()->update();
+    });
     m_localView->setContextMenuPolicy(Qt::CustomContextMenu);
     m_localView->setStyleSheet(
         "QTreeView{color:#cfd6df;background:#1c1f24;border:1px solid #3a4149;}"
@@ -175,8 +239,20 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     m_downloadBtn->setStyleSheet(
         "QPushButton{background:#3b3b3b;border:1px solid #4a4a4a;color:#cfd6df;border-radius:4px;}"
         "QPushButton:hover{background:#4a90d9;border-color:#4a90d9;color:white;}");
+    m_stopBtn = new QPushButton();
+    m_stopBtn->setIcon(st->standardIcon(QStyle::SP_MediaStop));
+    m_stopBtn->setIconSize(QSize(20, 20));
+    m_stopBtn->setFixedSize(40, 36);
+    m_stopBtn->setCursor(Qt::PointingHandCursor);
+    m_stopBtn->setToolTip("停止全部任务（传输 + 浏览命令）");
+    m_stopBtn->setStyleSheet(
+        "QPushButton{background:#5a2d2d;border:1px solid #7a3b3b;color:#ffd7d7;border-radius:4px;}"
+        "QPushButton:hover{background:#c0392b;border-color:#c0392b;color:white;}");
+    m_stopBtn->setEnabled(false);
+    connect(m_stopBtn, &QPushButton::clicked, this, &RemoteTransferTab::stopTransfer);
     actionLayout->addWidget(m_uploadBtn);
     actionLayout->addWidget(m_downloadBtn);
+    actionLayout->addWidget(m_stopBtn);
     actionLayout->addStretch();
     splitter->addWidget(actionBar);
 
@@ -217,10 +293,13 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
 
     m_remoteView = new QTreeWidget();
     m_remoteView->setHeaderLabels({"名称", "类型", "大小", "修改时间"});
-    m_remoteView->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    m_remoteView->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    m_remoteView->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    m_remoteView->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    m_remoteView->header()->setSectionResizeMode(QHeaderView::Interactive);
+    m_remoteView->header()->setStretchLastSection(true);
+    m_remoteView->header()->setMinimumSectionSize(50);
+    m_remoteView->header()->resizeSection(0, 340);
+    m_remoteView->header()->resizeSection(1, 70);
+    m_remoteView->header()->resizeSection(2, 90);
+    m_remoteView->header()->resizeSection(3, 150);
     m_remoteView->setRootIsDecorated(true);
     m_remoteView->setIconSize(QSize(16, 16));
     m_remoteView->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -236,6 +315,45 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     splitter->setStretchFactor(2, 1);
     splitter->setSizes({360, 64, 360});
     rightLayout->addWidget(splitter, 1);
+
+    // 多任务传输栏：每个上传/下载一行，可同时跑多个任务，也可随时单个停止
+    auto *tasksBox = new QWidget();
+    tasksBox->setStyleSheet("QWidget{background:#161b22;border:1px solid #30363d;border-radius:4px;}");
+    auto *tasksLay = new QVBoxLayout(tasksBox);
+    tasksLay->setContentsMargins(0, 0, 0, 0);
+    tasksLay->setSpacing(0);
+    auto *tasksHeaderLay = new QHBoxLayout();
+    tasksHeaderLay->setContentsMargins(6, 2, 6, 0);
+    auto *tasksTitle = new QLabel("🚚 传输任务");
+    tasksTitle->setStyleSheet("color:#8b949e;background:transparent;font-size:11px;font-weight:bold;");
+    m_tasksCountLabel = new QLabel("0");
+    m_tasksCountLabel->setStyleSheet("color:#8b949e;background:transparent;font-size:11px;");
+    m_stopAllTasksBtn = new QPushButton("全部停止");
+    m_stopAllTasksBtn->setFixedSize(64, 22);
+    m_stopAllTasksBtn->setEnabled(false);
+    m_stopAllTasksBtn->setCursor(Qt::PointingHandCursor);
+    m_stopAllTasksBtn->setStyleSheet(
+        "QPushButton{background:#3b3b3b;border:1px solid #4a4a4a;color:#cfd6df;border-radius:3px;font-size:11px;}"
+        "QPushButton:hover{background:#c0392b;border-color:#c0392b;color:white;}"
+        "QPushButton:disabled{color:#484f58;background:#21262d;border-color:#30363d;}");
+    connect(m_stopAllTasksBtn, &QPushButton::clicked, this, &RemoteTransferTab::stopAllTasks);
+    tasksHeaderLay->addWidget(tasksTitle);
+    tasksHeaderLay->addWidget(m_tasksCountLabel);
+    tasksHeaderLay->addStretch();
+    tasksHeaderLay->addWidget(m_stopAllTasksBtn);
+    tasksLay->addLayout(tasksHeaderLay);
+
+    m_tasksList = new QListWidget();
+    m_tasksList->setMaximumHeight(150);
+    m_tasksList->setMinimumHeight(48);
+    m_tasksList->setSelectionMode(QAbstractItemView::NoSelection);
+    m_tasksList->setFocusPolicy(Qt::NoFocus);
+    m_tasksList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_tasksList->setStyleSheet(
+        "QListWidget{background:#0d1117;color:#c9d1d9;border:none;border-top:1px solid #30363d;}"
+        "QListWidget::item{padding:1px 2px;border:none;}");
+    tasksLay->addWidget(m_tasksList, 1);
+    rightLayout->addWidget(tasksBox);
 
     auto *logBox = new QWidget();
     logBox->setStyleSheet("QWidget{background:#161b22;border:1px solid #30363d;border-radius:4px;}");
@@ -337,7 +455,13 @@ RemoteTransferTab::RemoteTransferTab(QWidget *parent)
     connect(m_process, &QProcess::readyReadStandardError, this, &RemoteTransferTab::onReadyRead);
     connect(m_process, SIGNAL(finished(int, QProcess::ExitStatus)),
             this, SLOT(onProcessFinished(int, QProcess::ExitStatus)));
+    m_progressTimer = new QTimer(this);
+    m_progressTimer->setInterval(1000);
+    connect(m_progressTimer, &QTimer::timeout, this, &RemoteTransferTab::onProgressTick);
     connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        // 主动停止/看门狗终止时的 Crashed 提示由结束流程统一处理，避免误报
+        if (m_controlStopRequested)
+            return;
         const QString msg = m_process->errorString();
         appendText(QString("\n[启动失败] %1（错误码 %2）\n")
                        .arg(msg.isEmpty() ? QStringLiteral("无法启动外部程序") : msg)
@@ -355,17 +479,38 @@ void RemoteTransferTab::shutdown()
 {
     if (m_processStopped)
         return;
-    if (m_process && m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-    }
     m_processStopped = true;
+    if (m_process && m_process->state() != QProcess::NotRunning)
+        m_process->kill();
+    if (!m_askpassFile.isEmpty()) {
+        QFile::remove(m_askpassFile);
+        m_askpassFile.clear();
+    }
+    for (TransferTask *t : m_tasks) {
+        if (!t->askpassFile.isEmpty())
+            QFile::remove(t->askpassFile);
+        if (t->proc) {
+            t->proc->disconnect(this);
+            t->proc->kill();
+            t->proc->deleteLater();
+        }
+    }
+    for (TransferTask *t : m_tasks)
+        delete t;
+    m_tasks.clear();
 }
 
 RemoteTransferTab::~RemoteTransferTab()
 {
-    if (!m_processStopped && m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-    }
+    shutdown();
+}
+
+void RemoteTransferTab::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    // 每次显示都重读共享连接记录：在「工具 → 设置 → 远程」新增/删除后立即可见
+    loadRecords();
+    refreshRecordList();
 }
 
 QString RemoteTransferTab::targetSpec() const
@@ -416,6 +561,17 @@ static QStringList baseSshArgs(const QString &user, const QString &host, int por
     return SshClient::appendPlinkPassword(sshClient(), args, pass);
 }
 
+bool RemoteTransferTab::checkNonInteractiveAuth()
+{
+    const QString pass = m_passEdit->text();
+    const QString err = SshClient::nonInteractiveAuthCheck(sshClient(), m_keyFile, pass);
+    if (!err.isEmpty()) {
+        appendText(QString("\n[认证检查] %1\n").arg(err));
+        return false;
+    }
+    return true;
+}
+
 void RemoteTransferTab::refreshRemote()
 {
     const QString host = m_hostEdit->text().trimmed();
@@ -424,25 +580,28 @@ void RemoteTransferTab::refreshRemote()
         appendText("请先填写主机和用户名。\n");
         return;
     }
-
-    if (m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-    }
+    if (busyGuard())
+        return;
+    if (!checkNonInteractiveAuth())
+        return;
 
     const QString path = m_remotePath->text().trimmed();
     m_pendingRemotePath = path;
     m_buffer.clear();
     m_op = Op::ListDir;
+    m_busyHint = QString("刷新目录 %1").arg(path);
+    updateStopBtn();
 
     QStringList args = baseSshArgs(user, host, m_portBox->value(),
                                    m_passEdit->text(), m_keyFile);
     args << "ls" << "-la" << path;
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    m_askpassFile = SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
     m_process->setProcessEnvironment(env);
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     m_process->start(sshClient().sshExe, args);
+    startProgress();
 }
 
 void RemoteTransferTab::goRemoteUp()
@@ -466,7 +625,13 @@ void RemoteTransferTab::onLocalDoubleClicked(const QModelIndex &idx)
     if (fi.isDir()) {
         m_localView->setRootIndex(idx);
         m_localPathEdit->setText(path);
-        m_localView->header()->setSectionResizeMode(QHeaderView::Interactive);
+        QFontMetrics fm(m_localView->font());
+        int w = 340;
+        for (int row = 0, n = m_localModel->rowCount(idx); row < n; ++row) {
+            w = qMax(w, fm.horizontalAdvance(m_localModel->index(row, 0, idx).data().toString()) + 28);
+        }
+        m_localView->header()->resizeSection(0, qMin(w, 900));
+        m_localView->viewport()->update();
     }
 }
 
@@ -488,10 +653,6 @@ void RemoteTransferTab::onRemoteDoubleClicked(QTreeWidgetItem *item, int column)
 
 void RemoteTransferTab::uploadSelected()
 {
-    if (m_process->state() != QProcess::NotRunning) {
-        appendText("当前有任务在运行，请等待完成或停止。\n");
-        return;
-    }
     const QModelIndex idx = m_localView->currentIndex();
     if (!idx.isValid()) {
         appendText("请在左侧选中一个本地文件或目录后上传。\n");
@@ -501,33 +662,13 @@ void RemoteTransferTab::uploadSelected()
     const QString localName = m_localModel->fileName(idx);
     const bool isDir = m_localModel->isDir(idx);
     const QString remoteDir = m_remotePath->text().trimmed();
-    const QString user = m_userEdit->text().trimmed();
-    const QString host = m_hostEdit->text().trimmed();
-
-    appendText(QString("上传: %1%2 → %3\n")
-                   .arg(localName, isDir ? "/" : "", remoteDir));
-    m_op = Op::Upload;
-    m_buffer.clear();
-
-    QStringList args = SshClient::scpArgs(
-        sshClient(), user, host, m_portBox->value(), m_keyFile,
-        localPath, remoteDir + "/", isDir, /*isUpload=*/true);
-    args = SshClient::appendPlinkPassword(sshClient(), args, m_passEdit->text());
-
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
-    m_process->setProcessEnvironment(env);
-
-    m_process->setProcessChannelMode(QProcess::MergedChannels);
-    m_process->start(sshClient().scpExe.isEmpty() ? sshClient().sshExe : sshClient().scpExe, args);
+    const QString label = QString("上传 %1%2 → %3")
+                              .arg(localName, isDir ? "/" : "", remoteDir);
+    startTransfer(localPath, remoteDir + "/", isDir, true, label);
 }
 
 void RemoteTransferTab::downloadSelected()
 {
-    if (m_process->state() != QProcess::NotRunning) {
-        appendText("当前有任务在运行，请等待完成或停止。\n");
-        return;
-    }
     QTreeWidgetItem *item = m_remoteView->currentItem();
     if (!item) {
         appendText("请在右侧选中一个远程文件或目录后下载。\n");
@@ -536,39 +677,19 @@ void RemoteTransferTab::downloadSelected()
     const bool isDir = (item->text(1) == "目录");
     const QString remoteName = item->text(0);
     const QString localDir = m_localModel->filePath(m_localView->rootIndex());
-    const QString user = m_userEdit->text().trimmed();
-    const QString host = m_hostEdit->text().trimmed();
-
-    appendText(QString("下载: %1%2 → %3\n")
-                   .arg(remoteName, isDir ? "/" : "", localDir));
-    m_op = Op::Download;
-    m_buffer.clear();
-
     const QString remoteAbs = m_remotePath->text().trimmed()
             + (m_remotePath->text().endsWith('/') ? "" : "/")
             + remoteName;
-
-    QStringList args = SshClient::scpArgs(
-        sshClient(), user, host, m_portBox->value(), m_keyFile,
-        localDir, remoteAbs, isDir, /*isUpload=*/false);
-    args = SshClient::appendPlinkPassword(sshClient(), args, m_passEdit->text());
-
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
-    m_process->setProcessEnvironment(env);
-
-    m_process->setProcessChannelMode(QProcess::MergedChannels);
-    m_process->start(sshClient().scpExe.isEmpty() ? sshClient().sshExe : sshClient().scpExe, args);
+    const QString label = QString("下载 %1%2 → %3")
+                              .arg(remoteName, isDir ? "/" : "", localDir);
+    startTransfer(remoteAbs, localDir, isDir, false, label);
 }
 
 void RemoteTransferTab::onReadyRead()
 {
-    QByteArray data = m_process->readAllStandardOutput();
-    if (m_op == Op::Upload || m_op == Op::Download) {
-        appendText(QString::fromUtf8(data));
-    } else {
+    const QByteArray data = m_process->readAllStandardOutput();
+    if (!data.isEmpty())
         m_buffer += data;
-    }
 }
 
 void RemoteTransferTab::parseRemoteListing(const QString &text)
@@ -614,6 +735,16 @@ void RemoteTransferTab::parseRemoteListing(const QString &text)
         }
     }
 
+    QFontMetrics rfm(m_remoteView->font());
+    int rw = 340;
+    for (int i = 0, n = m_remoteView->topLevelItemCount(); i < n; ++i) {
+        const QTreeWidgetItem *it = m_remoteView->topLevelItem(i);
+        if (it)
+            rw = qMax(rw, rfm.horizontalAdvance(it->text(0)) + 28);
+    }
+    m_remoteView->header()->resizeSection(0, qMin(rw, 900));
+    m_remoteView->viewport()->update();
+
     m_remotePath->setText(m_pendingRemotePath);
 }
 
@@ -621,16 +752,7 @@ void RemoteTransferTab::onProcessFinished(int code, QProcess::ExitStatus status)
 {
     const QString text = QString::fromUtf8(m_buffer).trimmed();
 
-    if (m_op == Op::Upload || m_op == Op::Download) {
-        if (code == 0) {
-            appendText(QString("✓ %1完成\n").arg(m_op == Op::Upload ? "上传" : "下载"));
-            QTimer::singleShot(300, this, &RemoteTransferTab::refreshRemote);
-        } else {
-            appendText(QString("✗ %1失败 (exit=%2)\n").arg(m_op == Op::Upload ? "上传" : "下载").arg(code));
-            if (!text.isEmpty())
-                appendText("  " + text + "\n");
-        }
-    } else if (m_op == Op::RmCmd || m_op == Op::MvCmd || m_op == Op::MkdirCmd) {
+    if (m_op == Op::RmCmd || m_op == Op::MvCmd || m_op == Op::MkdirCmd) {
         if (code == 0) {
             appendText(QString("✓ %1完成\n").arg(m_pendingDesc));
             QTimer::singleShot(200, this, &RemoteTransferTab::refreshRemote);
@@ -657,8 +779,255 @@ void RemoteTransferTab::onProcessFinished(int code, QProcess::ExitStatus status)
         appendText("(无输出)\n");
     }
 
+    if (!m_askpassFile.isEmpty()) {
+        QFile::remove(m_askpassFile);
+        m_askpassFile.clear();
+    }
     m_buffer.clear();
     m_op = Op::None;
+    m_pendingDesc.clear();
+    m_busyHint.clear();
+    m_lastCpuTotal = -1;
+    m_zeroCpuSecs = 0;
+    m_controlStopRequested = false;
+    if (m_progressTimer && !hasRunningTasks())
+        m_progressTimer->stop();
+    m_statusBar->setText("就绪");
+    updateStopBtn();
+}
+
+int RemoteTransferTab::startTransfer(const QString &src, const QString &dst, bool isDir,
+                                     bool isUpload, const QString &label)
+{
+    if (!checkNonInteractiveAuth())
+        return -1;
+    if (m_tasks.size() - int(std::count_if(m_tasks.cbegin(), m_tasks.cend(),
+                                           [](TransferTask *t) { return t->finished; }))
+        >= kMaxConcurrentTasks) {
+        appendText(QString("⚠ 同时最多 %1 个传输任务，请等待现有任务完成。\n")
+                       .arg(kMaxConcurrentTasks));
+        return -1;
+    }
+
+    auto *t = new TransferTask;
+    t->id = m_nextTaskId++;
+    t->isUpload = isUpload;
+    t->label = label;
+    t->proc = new QProcess(this);
+    t->proc->setProcessChannelMode(QProcess::MergedChannels);
+    t->start.start();
+    t->rowItem = new QListWidgetItem();
+    t->rowWidget = makeTaskRow(t);
+    t->rowItem->setSizeHint(t->rowWidget->sizeHint());
+    m_tasksList->addItem(t->rowItem);
+    m_tasksList->setItemWidget(t->rowItem, t->rowWidget);
+    m_tasks.append(t);
+    appendText(QString("%1 ...\n").arg(label));
+    updateStopBtn();
+
+    const QString user = m_userEdit->text().trimmed();
+    const QString host = m_hostEdit->text().trimmed();
+    QStringList args = SshClient::scpArgs(
+        sshClient(), user, host, m_portBox->value(), m_keyFile,
+        src, dst, isDir, isUpload);
+    args = SshClient::appendPlinkPassword(sshClient(), args, m_passEdit->text());
+
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    t->askpassFile = SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    t->proc->setProcessEnvironment(env);
+    connect(t->proc, &QProcess::readyRead, this, [this, t] { onTaskRead(t); });
+    connect(t->proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this, t](int c, QProcess::ExitStatus s) { onTaskFinished(t, c, s); });
+    connect(t->proc, &QProcess::errorOccurred, this,
+            [this, t](QProcess::ProcessError e) { onTaskError(t, e); });
+
+    t->proc->start(sshClient().scpExe.isEmpty() ? sshClient().sshExe : sshClient().scpExe, args);
+    if (!m_progressTimer)
+        m_progressTimer = new QTimer(this);
+    if (!m_progressTimer->isActive()) {
+        m_progressTimer->setInterval(1000);
+        m_progressTimer->start();
+    }
+    updateTaskRow(t);
+    return t->id;
+}
+
+void RemoteTransferTab::onTaskRead(TransferTask *t)
+{
+    if (!t || !t->proc || t->finished)
+        return;
+    const QByteArray data = t->proc->readAllStandardOutput();
+    if (!data.isEmpty()) {
+        // 输出即活动：重置看门狗静默计时 + 刷新速率显示
+        t->idleSecs = 0;
+        appendText(QString::fromUtf8(data));
+    }
+}
+
+void RemoteTransferTab::onTaskFinished(TransferTask *t, int code, QProcess::ExitStatus status)
+{
+    if (!t || t->finished)
+        return;
+    t->finished = true;
+    t->exitCode = code;
+    appendText(QString("%1: %2 (exit=%3, 耗时 %4s)\n")
+                   .arg(t->label)
+                   .arg(code == 0 ? QStringLiteral("完成") : QStringLiteral("失败"))
+                   .arg(code)
+                   .arg(t->start.elapsed() / 1000));
+    if (code == 0 && t->isUpload)
+        QTimer::singleShot(300, this, &RemoteTransferTab::refreshRemote);
+    if (!t->askpassFile.isEmpty()) {
+        QFile::remove(t->askpassFile);
+        t->askpassFile.clear();
+    }
+    updateTaskRow(t);
+    updateStopBtn();
+    QTimer::singleShot(2500, this, [this] { syncTaskRows(); });
+    if (!hasRunningTasks() && m_progressTimer)
+        m_progressTimer->stop();
+}
+
+void RemoteTransferTab::onTaskError(TransferTask *t, QProcess::ProcessError err)
+{
+    if (!t || t->finished || t->stopReason != TransferTask::Reason::None)
+        return;
+    if (err != QProcess::Crashed) {
+        const QString msg = t->proc->errorString();
+        appendText(QString("[启动失败] %1（错误码 %2）\n")
+                       .arg(msg.isEmpty() ? QStringLiteral("无法启动外部程序") : msg)
+                       .arg(int(err)));
+    }
+    if (err == QProcess::FailedToStart) {
+        // 启动失败时不会发出 finished 信号，手动收尾
+        onTaskFinished(t, -1, QProcess::NormalExit);
+    }
+}
+
+void RemoteTransferTab::stopTask(TransferTask *t)
+{
+    if (!t || t->finished)
+        return;
+    t->stopReason = TransferTask::Reason::User;
+    if (t->proc && t->proc->state() != QProcess::NotRunning)
+        t->proc->kill();
+    t->finished = true;
+    appendText(QString("⏹ %1 已停止。\n").arg(t->label));
+    if (!t->askpassFile.isEmpty()) {
+        QFile::remove(t->askpassFile);
+        t->askpassFile.clear();
+    }
+    updateTaskRow(t);
+    updateStopBtn();
+    QTimer::singleShot(2500, this, [this] { syncTaskRows(); });
+    if (!hasRunningTasks() && m_progressTimer)
+        m_progressTimer->stop();
+}
+
+void RemoteTransferTab::stopAllTasks()
+{
+    for (TransferTask *t : m_tasks)
+        stopTask(t);
+}
+
+bool RemoteTransferTab::hasRunningTasks() const
+{
+    for (const TransferTask *t : m_tasks)
+        if (!t->finished)
+            return true;
+    return false;
+}
+
+QString RemoteTransferTab::formatSize(qint64 bytes) const
+{
+    if (bytes < 1024)
+        return QString("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024)
+        return QString("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+    if (bytes < 1024LL * 1024 * 1024)
+        return QString("%1 MB").arg(bytes / (1024.0 * 1024), 0, 'f', 1);
+    return QString("%1 GB").arg(bytes / (1024.0 * 1024 * 1024), 0, 'f', 2);
+}
+
+QWidget *RemoteTransferTab::makeTaskRow(TransferTask *t)
+{
+    auto *row = new QWidget();
+    auto *lay = new QHBoxLayout(row);
+    lay->setContentsMargins(4, 2, 4, 2);
+    lay->setSpacing(8);
+    t->rowLabel = new QLabel(t->label);
+    t->rowLabel->setStyleSheet("background:transparent;color:#d0d7de;font-size:11px;");
+    t->rowLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    t->rowStatus = new QLabel("⏳ 进行中");
+    t->rowStatus->setStyleSheet("background:transparent;color:#58a6ff;font-size:11px;");
+    t->rowStatus->setMinimumWidth(110);
+    t->rowStatus->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    t->rowStop = new QPushButton("停止");
+    t->rowStop->setFixedSize(48, 22);
+    t->rowStop->setCursor(Qt::PointingHandCursor);
+    t->rowStop->setStyleSheet(
+        "QPushButton{background:#3b3b3b;border:1px solid #4a4a4a;color:#cfd6df;border-radius:3px;font-size:11px;}"
+        "QPushButton:hover{background:#c0392b;border-color:#c0392b;color:white;}");
+    connect(t->rowStop, &QPushButton::clicked, this, [this, t] { stopTask(t); });
+    lay->addWidget(t->rowLabel, 1);
+    lay->addWidget(t->rowStatus);
+    lay->addWidget(t->rowStop);
+    return row;
+}
+
+void RemoteTransferTab::updateTaskRow(TransferTask *t)
+{
+    if (!t || !t->rowStatus || !t->rowStop || !t->rowItem)
+        return;
+    if (t->finished) {
+        const bool ok = (t->exitCode == 0);
+        t->rowStatus->setText(ok ? "✓ 完成" : QString("✗ 失败 (%1)").arg(t->exitCode));
+        t->rowStatus->setStyleSheet(ok ? "background:transparent;color:#3fb950;font-size:11px;"
+                                       : "background:transparent;color:#f85149;font-size:11px;");
+        t->rowStop->setEnabled(false);
+        t->rowStop->setText("停止");
+        return;
+    }
+    const qint64 secs = t->start.elapsed() / 1000;
+    const QString dur = QString("%1:%2").arg(secs / 60, 2, 10, QLatin1Char('0'))
+                            .arg(secs % 60, 2, 10, QLatin1Char('0'));
+    t->rowStatus->setText(QString("%1  %2").arg(dur, (t->speedBytes > 0
+                                    ? formatSize(t->speedBytes) + "/s"
+                                    : QStringLiteral("传输中"))));
+    t->rowStatus->setStyleSheet("background:transparent;color:#58a6ff;font-size:11px;");
+    t->rowStop->setEnabled(true);
+    t->rowStop->setText("停止");
+    if (t->rowWidget && t->rowItem)
+        t->rowItem->setSizeHint(t->rowWidget->sizeHint());
+}
+
+void RemoteTransferTab::syncTaskRows()
+{
+    // 移除所有已结束的任务行；行 widget 需要显式删除，QListWidgetItem 不负责
+    for (int i = m_tasksList->count() - 1; i >= 0; --i) {
+        QListWidgetItem *it = m_tasksList->item(i);
+        if (!it)
+            continue;
+        TransferTask *t = nullptr;
+        for (TransferTask *c : m_tasks) {
+            if (c->rowItem == it) {
+                t = c;
+                break;
+            }
+        }
+        if (t && t->finished) {
+            QWidget *w = m_tasksList->itemWidget(it);
+            m_tasksList->removeItemWidget(it);
+            delete it;
+            delete w;
+            t->rowItem = nullptr;
+            t->rowWidget = nullptr;
+            t->rowLabel = nullptr;
+            t->rowStatus = nullptr;
+            t->rowStop = nullptr;
+        }
+    }
+    updateStopBtn();
 }
 
 void RemoteTransferTab::appendText(const QString &text)
@@ -672,18 +1041,7 @@ void RemoteTransferTab::appendText(const QString &text)
 
 void RemoteTransferTab::loadRecords()
 {
-    m_sessions.clear();
-    QSettings s;
-    const int n = s.value("remote/sftp/count", 0).toInt();
-    for (int i = 0; i < n; ++i) {
-        SshConnectionRecord r;
-        r.host = s.value(QString("remote/sftp/%1/host").arg(i)).toString();
-        r.user = s.value(QString("remote/sftp/%1/user").arg(i)).toString();
-        r.port = s.value(QString("remote/sftp/%1/port").arg(i), 22).toInt();
-        r.pass = s.value(QString("remote/sftp/%1/pass").arg(i)).toString();
-        if (!r.host.isEmpty())
-            m_sessions.append(r);
-    }
+    m_sessions = RemoteRecords::load();
 }
 
 void RemoteTransferTab::refreshRecordList()
@@ -703,26 +1061,17 @@ void RemoteTransferTab::saveRecord()
     const QString pass = m_passEdit->text();
 
     SshConnectionRecord nr;
-    nr.host = host; nr.user = user; nr.port = port; nr.pass = pass;
+    nr.host = host; nr.user = user; nr.port = port; nr.pass = pass; nr.keyFile = m_keyFile;
 
     QList<SshConnectionRecord> rest;
-    for (auto &r : m_sessions)
+    for (const SshConnectionRecord &r : m_sessions)
         if (!(r.host == host && r.port == port))
             rest.append(r);
     m_sessions.clear();
     m_sessions.append(nr);
     m_sessions.append(rest);
 
-    QSettings s;
-    s.setValue("remote/sftp/count", m_sessions.size());
-    for (int i = 0; i < m_sessions.size(); ++i) {
-        const SshConnectionRecord &r = m_sessions.at(i);
-        s.setValue(QString("remote/sftp/%1/host").arg(i), r.host);
-        s.setValue(QString("remote/sftp/%1/user").arg(i), r.user);
-        s.setValue(QString("remote/sftp/%1/port").arg(i), r.port);
-        s.setValue(QString("remote/sftp/%1/pass").arg(i), r.pass);
-    }
-    s.sync();
+    RemoteRecords::save(m_sessions);
     refreshRecordList();
 }
 
@@ -751,16 +1100,7 @@ void RemoteTransferTab::removeCurrentRecord()
         return;
     m_sessions.removeAt(row);
 
-    QSettings s;
-    s.setValue("remote/sftp/count", m_sessions.size());
-    for (int i = 0; i < m_sessions.size(); ++i) {
-        const SshConnectionRecord &r = m_sessions.at(i);
-        s.setValue(QString("remote/sftp/%1/host").arg(i), r.host);
-        s.setValue(QString("remote/sftp/%1/user").arg(i), r.user);
-        s.setValue(QString("remote/sftp/%1/port").arg(i), r.port);
-        s.setValue(QString("remote/sftp/%1/pass").arg(i), r.pass);
-    }
-    s.sync();
+    RemoteRecords::save(m_sessions);
     refreshRecordList();
 }
 
@@ -770,27 +1110,174 @@ QString RemoteTransferTab::remoteAbsPath(const QString &name) const
     return base + (base.endsWith('/') ? "" : "/") + name;
 }
 
-void RemoteTransferTab::runRemoteCmd(const QStringList &args, const QString &desc)
+void RemoteTransferTab::stopTransfer()
 {
-    if (m_process->state() != QProcess::NotRunning) {
-        appendText("当前有任务在运行，请等待完成。\n");
+    stopAllTasks();
+    if (m_process && m_process->state() != QProcess::NotRunning) {
+        m_controlStopRequested = true;
+        m_process->kill();
+        appendText("⏹ 已停止所有传输任务与浏览命令。\n");
+    } else {
+        appendText("⏹ 已停止所有传输任务。\n");
+    }
+    updateStopBtn();
+}
+
+bool RemoteTransferTab::busyGuard()
+{
+    if (m_process && m_process->state() != QProcess::NotRunning) {
+        if (m_busyHint.isEmpty())
+            appendText("当前有任务在运行，请等待完成或点击「停止」。\n");
+        else
+            appendText(QString("当前有任务在运行：%1。请等待完成，或点击「停止」中断。\n")
+                           .arg(m_busyHint));
+        return true;
+    }
+    return false;
+}
+
+void RemoteTransferTab::updateStopBtn()
+{
+    const bool hasControl = m_process && m_process->state() != QProcess::NotRunning;
+    const bool hasTasks = hasRunningTasks();
+    if (m_stopBtn) {
+        m_stopBtn->setEnabled(hasControl || hasTasks);
+        if (hasControl && hasTasks)
+            m_stopBtn->setToolTip("停止全部（传输任务 + 浏览命令）");
+        else if (hasControl)
+            m_stopBtn->setToolTip("停止当前浏览/远程命令");
+        else if (hasTasks)
+            m_stopBtn->setToolTip("停止全部传输任务");
+        else
+            m_stopBtn->setToolTip("当前没有正在运行的任务");
+    }
+    if (m_stopAllTasksBtn)
+        m_stopAllTasksBtn->setEnabled(hasTasks);
+    if (m_tasksCountLabel) {
+        int running = 0;
+        for (const TransferTask *t : m_tasks)
+            if (!t->finished)
+                ++running;
+        m_tasksCountLabel->setText(QString("%1/%2").arg(running).arg(kMaxConcurrentTasks));
+    }
+}
+
+void RemoteTransferTab::startProgress()
+{
+    m_opElapsed.start();
+    m_staleHintShown = false;
+    m_lastCpuTotal = -1;
+    m_zeroCpuSecs = 0;
+    if (m_progressTimer)
+        m_progressTimer->start();
+}
+
+void RemoteTransferTab::onProgressTick()
+{
+    // 任务通道：速率统计 + 挂起看门狗（CPU 与 IO 都静止才累计，容错合法慢传输）
+    for (TransferTask *t : m_tasks) {
+        if (t->finished || !t->proc || t->proc->state() == QProcess::NotRunning)
+            continue;
+#ifdef Q_OS_WIN
+        qint64 cpu = 0;
+        qint64 r = 0, w = 0;
+        const bool hasCpu = winProcessCpuMs(t->proc->processId(), &cpu);
+        const bool hasIo = winProcessIoBytes(t->proc->processId(), &r, &w);
+        qint64 sumIo = hasIo ? (r + w) : -1;
+        if (hasCpu) {
+            const qint64 deltaIo = (t->lastIoBytes >= 0 && sumIo >= 0)
+                    ? (sumIo - t->lastIoBytes) : 0;
+            t->speedBytes = deltaIo;
+            if (t->lastCpuTotal >= 0 && t->lastCpuTotal == cpu && deltaIo == 0) {
+                if (++t->idleSecs >= kTaskWatchdogIdleSecs) {
+                    appendText(QString("⛔ [看门狗] %1 已连续 %2 秒无任何传输活动，判定连接挂起，自动终止。\n")
+                                   .arg(t->label).arg(kTaskWatchdogIdleSecs));
+                    stopTask(t);
+                }
+            } else {
+                t->idleSecs = 0;
+            }
+            t->lastCpuTotal = cpu;
+        }
+        if (hasIo)
+            t->lastIoBytes = sumIo;
+#endif
+        updateTaskRow(t);
+    }
+
+    // 控制通道：目录浏览 / 远程命令
+    if (!m_process || m_process->state() == QProcess::NotRunning) {
+        if (!hasRunningTasks() && m_progressTimer)
+            m_progressTimer->stop();
         return;
     }
+    const qint64 secs = m_opElapsed.elapsed() / 1000;
+    const QString dur = QString("%1:%2")
+                            .arg(secs / 60, 2, 10, QLatin1Char('0'))
+                            .arg(secs % 60, 2, 10, QLatin1Char('0'));
+    m_statusBar->setText(QString("⏳ %1（已运行 %2）")
+                             .arg(m_busyHint.isEmpty() ? QStringLiteral("任务进行中") : m_busyHint,
+                                  dur));
+    // 静默超过 30 秒且从未提示过，提醒用户任务仍在运行而非卡死
+    if (!m_staleHintShown && secs > 30) {
+        m_staleHintShown = true;
+        appendText(QString("（任务运行已 %1，%2 仍无新增输出，可能正在静默传输大目录；"
+                           "若长时间无进展可点击「停止」。）\n")
+                       .arg(dur, m_busyHint.isEmpty() ? QStringLiteral("该任务") : m_busyHint));
+    }
+
+#ifdef Q_OS_WIN
+    // 控制命令死锁判定：仅当 CPU 完全静止且满阈值才终止，避免误杀传输
+    {
+        qint64 total = 0;
+        if (winProcessCpuMs(m_process->processId(), &total)) {
+            if (m_lastCpuTotal >= 0) {
+                if (m_lastCpuTotal == total) {
+                    if (++m_zeroCpuSecs >= kControlWatchdogIdleSecs) {
+                        appendText(QString("⛔ [看门狗] %1 已连续 %2 秒无任何 CPU 活动，判定连接挂起，自动终止。"
+                                           "请重试；若频繁出现，请检查服务器磁盘、SFTP 子系统和网络。\n")
+                                       .arg(m_busyHint.isEmpty() ? QStringLiteral("控制命令") : m_busyHint)
+                                       .arg(kControlWatchdogIdleSecs));
+                        m_controlStopRequested = true;
+                        m_process->kill();
+                        m_lastCpuTotal = -1;
+                        m_zeroCpuSecs = 0;
+                    }
+                } else {
+                    m_zeroCpuSecs = 0;
+                }
+            }
+            m_lastCpuTotal = total;
+        }
+    }
+#endif
+    updateStopBtn();
+}
+
+void RemoteTransferTab::runRemoteCmd(const QStringList &args, const QString &desc)
+{
+    if (busyGuard())
+        return;
+    if (!checkNonInteractiveAuth())
+        return;
     const QString user = m_userEdit->text().trimmed();
     const QString host = m_hostEdit->text().trimmed();
     m_pendingDesc = desc;
     m_buffer.clear();
+    m_busyHint = desc;
+    updateStopBtn();
 
     QStringList sshArgs = baseSshArgs(user, host, m_portBox->value(),
                                       m_passEdit->text(), m_keyFile);
     sshArgs << args;
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
+    m_askpassFile = SshClient::applyPasswordEnv(sshClient(), env, m_passEdit->text());
     m_process->setProcessEnvironment(env);
     m_process->setProcessChannelMode(QProcess::MergedChannels);
     appendText(QString("%1 ...\n").arg(desc));
     m_process->start(sshClient().sshExe, sshArgs);
+    startProgress();
 }
 
 void RemoteTransferTab::onRemoteContextMenu(const QPoint &pos)

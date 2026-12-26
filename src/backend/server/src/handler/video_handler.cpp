@@ -2,6 +2,7 @@
 #include "net/http_client.h"
 #include "util/guard.h"
 #include "util/log.h"
+#include "db/db_util.h"
 #include "db/engine.h"
 #include "auth/jwt.h"
 #include <nlohmann/json.hpp>
@@ -66,8 +67,8 @@ void VideoHandler::registerRoutes(http::Router& router, Guard* guard) {
 
     // 播放扣费 → 主服务扣费后再转发
     router.add("POST", "/api/v1/videos/play", [guard](const http::Request& req) {
-        auto* g = guard->authenticate(req);
-        if (!g) return errJson(401, 401, "unauthorized");
+        Actor actor;
+        if (!guard->resolve(req, actor)) return errJson(401, 401, "unauthorized");
 
         auto body = json::parse(req.body, nullptr, false);
         if (body.is_discarded()) return errJson(400, 400, "invalid body");
@@ -78,14 +79,11 @@ void VideoHandler::registerRoutes(http::Router& router, Guard* guard) {
         // 查用户当前点数
         long long currentPoints = 0;
         {
-            auto* t = db::Engine::instance().table("users");
-            if (!t) return errJson(500, 500, "数据库错误");
-            auto& rel = t->relation();
-            auto ptsIdx = rel.colIndex("points");
-            auto row = rel.rows().getRow(g->user.id);
-            if (row.isValid()) {
-                try { currentPoints = std::stoll(row.getString(ptsIdx)); } catch (...) {}
-            }
+            std::vector<db::Row> rows;
+            std::string q = "SELECT points FROM users WHERE id=" + std::to_string(actor.uid);
+            if (!guard->conn()->query(q, rows) || rows.empty())
+                return errJson(500, 500, "数据库错误");
+            try { currentPoints = std::stoll(rows[0].values[0]); } catch (...) {}
         }
 
         int cost = 10;  // 默认 10 点
@@ -95,24 +93,25 @@ void VideoHandler::registerRoutes(http::Router& router, Guard* guard) {
 
         // 扣点
         {
-            auto* t = db::Engine::instance().table("users");
-            auto& rel = t->relation();
-            rel.updateValue(g->user.id, "points", std::to_string(currentPoints - cost));
+            std::string u = "UPDATE users SET points=" + std::to_string(currentPoints - cost)
+                          + " WHERE id=" + std::to_string(actor.uid);
+            guard->conn()->exec(u);
         }
 
         // 写日志
         {
-            auto* conn = guard->dbConn();
-            std::ostringstream sql;
-            sql << "INSERT INTO points_log(user_id,account,delta,balance_after,reason,actor_id) VALUES("
-                << g->user.id << ",'" << g->user.account << "'," << -cost << ","
-                << (currentPoints - cost) << ",'观看视频:" << filename << "'," << g->user.id << ")";
-            conn->exec(sql.str());
+            auto* conn = guard->conn();
+            std::string escAccount = db::escape(actor.account);
+            std::string escReason = db::escape("观看视频:" + filename);
+            std::string sql = "INSERT INTO points_log(user_id,account,delta,balance_after,reason,actor_id) VALUES("
+                + std::to_string(actor.uid) + ",'" + escAccount + "'," + std::to_string(-cost) + ","
+                + std::to_string(currentPoints - cost) + ",'" + escReason + "'," + std::to_string(actor.uid) + ")";
+            conn->exec(sql);
         }
 
         // 签发一次性播放 token（5 分钟过期），type=video_stream，account 存 filename
         auth::JwtClaims tc;
-        tc.uid = std::to_string(g->user.id);
+        tc.uid = std::to_string(actor.uid);
         tc.account = filename;
         tc.type = "video_stream";
         tc.iat = (int64_t)std::time(nullptr);

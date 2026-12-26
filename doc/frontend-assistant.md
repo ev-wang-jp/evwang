@@ -39,6 +39,17 @@ bash script/frontend/front_assistant_build.sh -e offline # 离线版（内网部
 # 产物 → output/frontend/assistant/（含 assistant(.exe) 与 tools/）
 ```
 
+**Windows（MSVC + Qt6 msvc 套件，推荐）：**
+
+- VSCode UI 一键打包：`终端 → 运行任务 → frontend/assistant打包`（或用 `Ctrl+Shift+B` 运行默认构建任务）。
+- 等价命令行：
+
+```bat
+script\frontend\front_assistant_build_msvc.bat
+```
+
+- 该脚本自动完成：MSVC x64 环境初始化 → CMake/Ninja 编译（Release/online）→ `windeployqt` 部署 Qt 运行库与全部插件 → 拷贝 `tools/` → 清理中间目录。产物同样落在 `output/frontend/assistant/`，但为**可直接分发运行的完整软件包**（含 Qt6*.dll、platforms/ 等插件目录、`vc_redist.x64.exe`）。
+
 等效 CMake 命令（已配置 MSVC2022 / Qt 6.9.3 示例）：
 
 ```bash

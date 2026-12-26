@@ -86,9 +86,7 @@ inline QStringList scpArgs(const Client &c, const QString &user, const QString &
     if (c.type == Type::OpenSsh) {
         args << QStringLiteral("-P") << QString::number(port)
              << QStringLiteral("-o") << QStringLiteral("StrictHostKeyChecking=no")
-             << QStringLiteral("-o") << QStringLiteral("UserKnownHostsFile=NUL")
-             << QStringLiteral("-v")
-             << QStringLiteral("-O");
+             << QStringLiteral("-o") << QStringLiteral("UserKnownHostsFile=NUL");
         if (isDir) args << QStringLiteral("-r");
         if (!keyFile.isEmpty()) args << QStringLiteral("-i") << keyFile;
         if (isUpload) {
@@ -113,6 +111,24 @@ inline QStringList scpArgs(const Client &c, const QString &user, const QString &
 
 // OpenSSH：密码通过 sshaskpass helper 注入（不进命令行）。
 // plink：密码走 -pw 参数（由调用方拼到 args 末尾）。
+// 非交互式（无 TTY）调用前检测能否自动完成认证。
+// 返回空串表示可行；否则返回可向用户展示的中文失败原因。
+inline QString nonInteractiveAuthCheck(const Client &c, const QString &keyFile,
+                                       const QString &pass)
+{
+    if (!c.isValid())
+        return c.error;
+    if (c.type == Type::Plink)
+        return QString();  // 密码走 -pw、密钥走 -i，均无需 askpass
+    if (!keyFile.isEmpty())
+        return QString();  // 已有私钥，交由 ssh 读取
+    if (pass.isEmpty())
+        return QStringLiteral("未填写密码或私钥，非交互式操作无法自动登录");
+    if (SshAskPass::helperPath().isEmpty())
+        return QStringLiteral("缺少 sshaskpass.exe 辅助程序，无法自动注入密码（请重新打包或将 sshaskpass.exe 放到程序目录）");
+    return QString();
+}
+
 inline QString applyPasswordEnv(const Client &c, QProcessEnvironment &env,
                                 const QString &password)
 {

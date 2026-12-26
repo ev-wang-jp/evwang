@@ -98,15 +98,13 @@
         },
         {
             "label": "frontend/assistant打包",
-            "type": "shell",
-            "command": "C:/Program Files/Git/bin/bash.exe",
-            "args": [
-                "${workspaceFolder}/script/frontend/front_assistant_build.sh"
-            ],
+            "type": "process",
+            "command": "${workspaceFolder}/script/frontend/front_assistant_build_msvc.bat",
             "problemMatcher": [],
             "presentation": {
                 "reveal": "always",
-                "panel": "shared"
+                "panel": "shared",
+                "clear": true
             }
         },
         {

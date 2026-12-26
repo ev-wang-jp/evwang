@@ -89,6 +89,10 @@ private:
     };
     QList<RemoteSession> m_sessions;
 
+    // 远程登录页的重载回调（工厂构建时注册）：
+    // 每次切回「远程」根层 tab 都由其重新读取助手配置，保证设置页新增/删除连接即时生效。
+    std::function<void()> m_remoteHistoryReload;
+
     // 授权门控：记录"用户"tab 之外各功能 tab 的索引，未授权时禁用
     QList<int> m_gatedTabs;
     void applyAuthorization(bool authorized);

@@ -40,6 +40,15 @@ if [ -d "$(dirname "$BIN")/tools" ]; then
   cp -r "$(dirname "$BIN")/tools" "$OUT_DIR/tools"
 fi
 
+# sshaskpass 辅助程序（Windows OpenSSH 密码注入必需，仅 WIN32 目标会生成）
+ASK=""
+for c in "$BUILD_DIR/sshaskpass" "$BUILD_DIR/Release/sshaskpass.exe" "$BUILD_DIR/Debug/sshaskpass.exe" "$BUILD_DIR/sshaskpass.exe"; do
+  if [ -f "$c" ]; then ASK="$c"; break; fi
+done
+if [ -n "$ASK" ]; then
+  cp "$ASK" "$OUT_DIR/"
+fi
+
 echo "==> 清理中间产物（$BUILD_DIR）"
 rm -rf "$BUILD_DIR"
 

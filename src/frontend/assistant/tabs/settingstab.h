@@ -24,6 +24,7 @@ private:
     void addAiSection(QVBoxLayout *mainLayout);
     void buildRemoteConfigManager(QVBoxLayout *target);
     void refreshRemoteConfigTable();
+    void commitRemoteTableEdits();
 
 private:
     QComboBox *m_model = nullptr;
@@ -31,6 +32,7 @@ private:
     QTableWidget *m_remoteTable = nullptr;
     QPushButton *m_remoteAddBtn = nullptr;
     QPushButton *m_remoteDelBtn = nullptr;
+    bool m_remoteBuildingTable = false;   // 防止刷新表格时误触发 cellChanged 回写
 };
 
 #endif // SETTINGSTAB_H
