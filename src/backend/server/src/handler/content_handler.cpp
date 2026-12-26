@@ -38,7 +38,7 @@ int64_t pathId(const std::string& pathOnly, const std::string& pre) {
 }
 
 std::string esc(db::Conn* c, const std::string& s) {
-    return db::escape(c->raw(), s);
+    return db::escape(s);
 }
 
 std::string imageContentType(const std::string& name) {

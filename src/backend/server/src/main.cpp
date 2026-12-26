@@ -86,11 +86,11 @@ int run(const std::string& configPath) {
     // 数据库连接
     db::Conn conn(cfg.db);
     if (!conn.connect()) {
-        log::error("mysql connect failed: " + conn.err());
-        std::cerr << "mysql connect failed: " + conn.err() + "\n";
+        log::error("db connect failed: " + conn.err());
+        std::cerr << "db connect failed: " + conn.err() + "\n";
         return 1;
     }
-    log::info("mysql connected");
+    log::info("db connected");
 
     // 幂等迁移：确保 users 表存在 points 字段（旧库补列，避免登录/读用户报 Unknown column）
     {

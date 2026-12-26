@@ -7,7 +7,7 @@
 namespace evwang {
 
 // 聊天 + 视频会议（依赖已存在 /api/v1/assistant/*；此组为 /api/v1/chat/* 与 /api/v1/meeting/*）。
-// 数据全部落库（MySQL），单 JS API 客户端经此处读写，取代原本地直连后端。
+// 数据全部落库，单 JS API 客户端经此处读写，取代原本地直连后端。
 class LiveHandler {
 public:
     static void registerRoutes(http::Router& router, Guard* guard);

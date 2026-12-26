@@ -54,7 +54,6 @@ bool Config::load(const std::string& path) {
         if (key == "data_root") data_root = val;
         else if (key == "domain") domain = val;
         else if (key == "jwt_secret") jwt_secret = val;
-        else if (key == "mysql.root_password") mysql_root_password = val;
         else if (key == "bootstrap.admin_password") admin_password = val;
         else if (key == "jwt_access_ttl") jwt_access_ttl = std::stol(val);
         else if (key == "jwt_refresh_ttl") jwt_refresh_ttl = std::stol(val);

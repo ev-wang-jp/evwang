@@ -1,4 +1,4 @@
-#include "repository/user_repo.h"
+﻿#include "repository/user_repo.h"
 
 #include "db/db_util.h"
 #include "util/string.h"
@@ -34,7 +34,7 @@ std::optional<UserRecord> UserRepo::findByAccount(const std::string& account) {
     std::string sql =
         "SELECT id,account,display_name,password_hash,email,phone,"
         "global_role,affiliation,main_level,sub_rank,points,appointed_by,status,created_at,updated_at,avatar FROM users "
-        "WHERE account='" + db::escape(conn_.raw(), account) + "' LIMIT 1";
+        "WHERE account='" + db::escape(account) + "' LIMIT 1";
     if (!conn_.query(sql, rows) || rows.empty()) return std::nullopt;
     return rowToUser(rows[0]);
 }
@@ -54,7 +54,7 @@ std::optional<UserRecord> UserRepo::findByPhone(const std::string& phone) {
     std::string sql =
         "SELECT id,account,display_name,password_hash,email,phone,"
         "global_role,affiliation,main_level,sub_rank,points,appointed_by,status,created_at,updated_at,avatar FROM users "
-        "WHERE phone='" + db::escape(conn_.raw(), phone) + "' LIMIT 1";
+        "WHERE phone='" + db::escape(phone) + "' LIMIT 1";
     if (!conn_.query(sql, rows) || rows.empty()) return std::nullopt;
     return rowToUser(rows[0]);
 }
@@ -64,7 +64,7 @@ std::optional<UserRecord> UserRepo::findByDisplay(const std::string& display_nam
     std::string sql =
         "SELECT id,account,display_name,password_hash,email,phone,"
         "global_role,affiliation,main_level,sub_rank,points,appointed_by,status,created_at,updated_at,avatar FROM users "
-        "WHERE display_name='" + db::escape(conn_.raw(), display_name) + "' LIMIT 1";
+        "WHERE display_name='" + db::escape(display_name) + "' LIMIT 1";
     if (!conn_.query(sql, rows) || rows.empty()) return std::nullopt;
     return rowToUser(rows[0]);
 }
@@ -73,17 +73,17 @@ int64_t UserRepo::create(const UserRecord& u) {
     std::string sql =
         "INSERT INTO users (account,display_name,password_hash,email,phone,"
         "global_role,affiliation,main_level,sub_rank,appointed_by,status) VALUES ('" +
-        db::escape(conn_.raw(), u.account) + "','" +
-        db::escape(conn_.raw(), u.display_name) + "','" +
-        db::escape(conn_.raw(), u.password_hash) + "','" +
-        db::escape(conn_.raw(), u.email) + "','" +
-        db::escape(conn_.raw(), u.phone) + "','" +
-        db::escape(conn_.raw(), u.global_role) + "','" +
-        db::escape(conn_.raw(), u.affiliation) + "'," +
+        db::escape(u.account) + "','" +
+        db::escape(u.display_name) + "','" +
+        db::escape(u.password_hash) + "','" +
+        db::escape(u.email) + "','" +
+        db::escape(u.phone) + "','" +
+        db::escape(u.global_role) + "','" +
+        db::escape(u.affiliation) + "'," +
         std::to_string(u.main_level) + "," +
         std::to_string(u.sub_rank) + "," +
         std::to_string(u.appointed_by) + ",'" +
-        db::escape(conn_.raw(), u.status) + "')";
+        db::escape(u.status) + "')";
     if (conn_.exec(sql) < 0) return -1;
     return (int64_t)std::stoll(conn_.lastInsertId());
 }
@@ -96,19 +96,19 @@ bool UserRepo::update(int64_t id, const std::string& display_name,
                       const std::string& status) {
     std::string parts;
     if (!display_name.empty())
-        parts += "display_name='" + db::escape(conn_.raw(), display_name) + "',";
+        parts += "display_name='" + db::escape(display_name) + "',";
     if (!phone.empty())
-        parts += "phone='" + db::escape(conn_.raw(), phone) + "',";
+        parts += "phone='" + db::escape(phone) + "',";
     if (!global_role.empty())
-        parts += "global_role='" + db::escape(conn_.raw(), global_role) + "',";
+        parts += "global_role='" + db::escape(global_role) + "',";
     if (!affiliation.empty())
-        parts += "affiliation='" + db::escape(conn_.raw(), affiliation) + "',";
+        parts += "affiliation='" + db::escape(affiliation) + "',";
     parts += "main_level=" + std::to_string(main_level) + ",";
     parts += "sub_rank=" + std::to_string(sub_rank) + ",";
     if (appointed_by > 0)
         parts += "appointed_by=" + std::to_string(appointed_by) + ",";
     if (!status.empty())
-        parts += "status='" + db::escape(conn_.raw(), status) + "',";
+        parts += "status='" + db::escape(status) + "',";
     if (parts.empty()) return true;
     parts.pop_back();
     std::string sql = "UPDATE users SET " + parts + " WHERE id=" + std::to_string(id);
@@ -117,7 +117,7 @@ bool UserRepo::update(int64_t id, const std::string& display_name,
 
 bool UserRepo::setPassword(int64_t id, const std::string& hash) {
     std::string sql = "UPDATE users SET password_hash='" +
-                      db::escape(conn_.raw(), hash) + "' WHERE id=" +
+                      db::escape(hash) + "' WHERE id=" +
                       std::to_string(id);
     return conn_.exec(sql) >= 0;
 }
@@ -125,22 +125,22 @@ bool UserRepo::setPassword(int64_t id, const std::string& hash) {
 bool UserRepo::updateProfile(int64_t id, const std::string& display_name,
                              const std::string& phone) {
     std::string sql = "UPDATE users SET display_name='" +
-                      db::escape(conn_.raw(), display_name) + "',phone='" +
-                      db::escape(conn_.raw(), phone) + "' WHERE id=" +
+                      db::escape(display_name) + "',phone='" +
+                      db::escape(phone) + "' WHERE id=" +
                       std::to_string(id);
     return conn_.exec(sql) >= 0;
 }
 
 bool UserRepo::setStatus(int64_t id, const std::string& status) {
     std::string sql = "UPDATE users SET status='" +
-                      db::escape(conn_.raw(), status) + "' WHERE id=" +
+                      db::escape(status) + "' WHERE id=" +
                       std::to_string(id);
     return conn_.exec(sql) >= 0;
 }
 
 bool UserRepo::setAvatar(int64_t id, const std::string& filename) {
     std::string sql = "UPDATE users SET avatar='" +
-                      db::escape(conn_.raw(), filename) + "' WHERE id=" +
+                      db::escape(filename) + "' WHERE id=" +
                       std::to_string(id);
     return conn_.exec(sql) >= 0;
 }

@@ -1,4 +1,4 @@
-#include "handler/user_handler.h"
+﻿#include "handler/user_handler.h"
 
 #include <cctype>
 #include <filesystem>
@@ -194,8 +194,8 @@ http::Response UserHandler::updateProfile(const http::Request& req, Guard* g) {
         auto dupAcc = users.findByAccount(newAccount);
         if (dupAcc && dupAcc->id != me->id)
             return guardErr(409, 409, "ID 已被占用");
-        std::string escOld = db::escape(g->conn()->raw(), me->account);
-        std::string escNew = db::escape(g->conn()->raw(), newAccount);
+        std::string escOld = db::escape(me->account);
+        std::string escNew = db::escape(newAccount);
         // 级联更新邮件表里所有按 account 字符串的引用
         g->conn()->exec("UPDATE mails SET from_user='" + escNew +
                         "' WHERE from_user='" + escOld + "'");
@@ -207,7 +207,7 @@ http::Response UserHandler::updateProfile(const http::Request& req, Guard* g) {
         return guardErr(500, 500, "update failed");
 
     if (accountChanged) {
-        std::string escNew = db::escape(g->conn()->raw(), newAccount);
+        std::string escNew = db::escape(newAccount);
         if (g->conn()->exec("UPDATE users SET account='" + escNew +
                             "' WHERE id=" + std::to_string(actor.uid)) < 0)
             return guardErr(500, 500, "account update failed");
@@ -330,8 +330,8 @@ http::Response UserHandler::grantPoints(const http::Request& req, Guard* g) {
     }
 
     // 写入点数变动历史
-    std::string escAcc = db::escape(g->conn()->raw(), account);
-    std::string escReason = db::escape(g->conn()->raw(), reason.empty() ? "手动调整" : reason);
+    std::string escAcc = db::escape(account);
+    std::string escReason = db::escape(reason.empty() ? "手动调整" : reason);
     std::string insertSql = "INSERT INTO points_log(user_id,account,delta,balance_after,reason,actor_id) VALUES("
                     + std::to_string(target->id) + ",'" + escAcc + "',"
                     + std::to_string(delta) + "," + std::to_string(balanceAfter) + ",'"
@@ -371,7 +371,7 @@ http::Response UserHandler::pointsHistory(const http::Request& req, Guard* g) {
         auto target = users.findByAccount(account);
         if (!target) return guardErr(404, 404, "user not found");
 
-        // 防御性确保 points_log 表结构正确（旧库可能用 MySQL 方言建错列）
+        // 防御性确保 points_log 表结构正确（旧库可能建错列，重建兜底）
         {
             auto t = db::Engine::instance().table("points_log");
             bool needRecreate = !t;
@@ -456,8 +456,8 @@ http::Response UserHandler::list(const http::Request& req, Guard* g) {
         "SELECT id,account,display_name,password_hash,email,phone,"
         "global_role,affiliation,main_level,sub_rank,points,appointed_by,status,created_at,updated_at,avatar FROM users WHERE 1=1";
     if (!kw.empty())
-        sql += " AND (account LIKE '%" + db::escape(g->conn()->raw(), kw) +
-               "%' OR display_name LIKE '%" + db::escape(g->conn()->raw(), kw) + "%')";
+        sql += " AND (account LIKE '%" + db::escape(kw) +
+               "%' OR display_name LIKE '%" + db::escape(kw) + "%')";
     sql += " ORDER BY main_level DESC, sub_rank DESC, id ASC LIMIT 500";
 
     std::vector<db::Row> rows;
@@ -515,8 +515,8 @@ http::Response UserHandler::basic(const http::Request& req, Guard* g) {
         "SELECT id,account,display_name FROM users "
         "WHERE status='enabled' AND affiliation='internal'";
     if (!kw.empty())
-        sql += " AND (account LIKE '%" + db::escape(g->conn()->raw(), kw) +
-               "%' OR display_name LIKE '%" + db::escape(g->conn()->raw(), kw) +
+        sql += " AND (account LIKE '%" + db::escape(kw) +
+               "%' OR display_name LIKE '%" + db::escape(kw) +
                "%')";
     sql += " ORDER BY id ASC LIMIT 20";
     std::vector<db::Row> rows;

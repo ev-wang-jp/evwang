@@ -1,4 +1,4 @@
-#include "handler/net_handler.h"
+﻿#include "handler/net_handler.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -469,7 +469,7 @@ http::Response NetHandler::fwOpen(const http::Request& req, Guard* g) {
     // 重复端口：已存在则返回 409
     std::vector<db::Row> rows;
     std::string sql = "SELECT id FROM firewall_ports WHERE port='" +
-                      db::escape(g->conn()->raw(), std::to_string(port)) + "' LIMIT 1";
+                      db::escape(std::to_string(port)) + "' LIMIT 1";
     if (g->conn()->query(sql, rows) && !rows.empty())
         return guardErr(409, 409, "该端口已在列表中");
 
@@ -478,9 +478,9 @@ http::Response NetHandler::fwOpen(const http::Request& req, Guard* g) {
     bool fwOk = applyFirewall(port, true, fwErr);
 
     std::string ins = "INSERT INTO firewall_ports (port,name,description,enabled) VALUES ('" +
-                      db::escape(g->conn()->raw(), std::to_string(port)) + "','" +
-                      db::escape(g->conn()->raw(), name) + "','" +
-                      db::escape(g->conn()->raw(), desc) + "'," +
+                      db::escape(std::to_string(port)) + "','" +
+                      db::escape(name) + "','" +
+                      db::escape(desc) + "'," +
                       (fwOk ? "1" : "0") + ")";
     if (g->conn()->exec(ins) < 0) return guardErr(500, 500, "db insert failed");
 

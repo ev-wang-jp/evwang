@@ -1,5 +1,5 @@
-#ifndef EVWANG_DB_H
-#define EVWANG_DB_H
+#ifndef EVWANG_DB_CONN_H
+#define EVWANG_DB_CONN_H
 
 #include <cstdint>
 #include <string>
@@ -7,9 +7,6 @@
 
 #include "config/config.h"
 #include "db/engine.h"
-
-// 自研存储引擎：不再依赖 MySQL。此处保留不透明指针以兼容旧接口签名（raw()）。
-struct MYSQL;
 
 namespace evwang::db {
 
@@ -38,8 +35,6 @@ public:
     const std::string& err() const { return err_; }
     bool isConnected() const { return Engine::instance().isOpen(); }
     bool ping() { return Engine::instance().isOpen(); }
-    // 保留签名以兼容旧调用；返回值不再有意义，escape 不再使用
-    MYSQL* raw() { return nullptr; }
 
 private:
     std::string err_;
@@ -53,4 +48,4 @@ public:
 
 }  // namespace evwang::db
 
-#endif  // EVWANG_DB_H
+#endif  // EVWANG_DB_CONN_H

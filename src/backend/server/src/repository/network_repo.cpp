@@ -1,4 +1,4 @@
-#include "repository/network_repo.h"
+﻿#include "repository/network_repo.h"
 
 #include "db/db_util.h"
 
@@ -7,11 +7,11 @@ namespace evwang {
 int64_t NetworkRepo::create(const NetworkSite& s) {
     std::string sql =
         "INSERT INTO network_sites (name,type,bind,port,root_path,spa,target,enabled) "
-        "VALUES ('" + db::escape(conn_.raw(), s.name) + "','" +
-        db::escape(conn_.raw(), s.type) + "','" +
-        db::escape(conn_.raw(), s.bind) + "'," + std::to_string(s.port) + ",'" +
-        db::escape(conn_.raw(), s.root_path) + "'," + std::to_string(s.spa) + ",'" +
-        db::escape(conn_.raw(), s.target) + "'," + std::to_string(s.enabled) + ")";
+        "VALUES ('" + db::escape(s.name) + "','" +
+        db::escape(s.type) + "','" +
+        db::escape(s.bind) + "'," + std::to_string(s.port) + ",'" +
+        db::escape(s.root_path) + "'," + std::to_string(s.spa) + ",'" +
+        db::escape(s.target) + "'," + std::to_string(s.enabled) + ")";
     if (conn_.exec(sql) < 0) return -1;
     return (int64_t)std::stoll(conn_.lastInsertId());
 }
@@ -62,13 +62,13 @@ std::vector<NetworkSite> NetworkRepo::listEnabled() {
 
 bool NetworkRepo::update(const NetworkSite& s) {
     std::string sql =
-        "UPDATE network_sites SET name='" + db::escape(conn_.raw(), s.name) +
-        "', type='" + db::escape(conn_.raw(), s.type) +
-        "', bind='" + db::escape(conn_.raw(), s.bind) +
+        "UPDATE network_sites SET name='" + db::escape(s.name) +
+        "', type='" + db::escape(s.type) +
+        "', bind='" + db::escape(s.bind) +
         "', port=" + std::to_string(s.port) +
-        ", root_path='" + db::escape(conn_.raw(), s.root_path) +
+        ", root_path='" + db::escape(s.root_path) +
         "', spa=" + std::to_string(s.spa) +
-        ", target='" + db::escape(conn_.raw(), s.target) +
+        ", target='" + db::escape(s.target) +
         "', enabled=" + std::to_string(s.enabled) +
         " WHERE id=" + std::to_string(s.id);
     return conn_.exec(sql) >= 0;

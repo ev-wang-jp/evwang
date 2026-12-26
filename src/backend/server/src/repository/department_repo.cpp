@@ -1,4 +1,4 @@
-#include "repository/department_repo.h"
+﻿#include "repository/department_repo.h"
 
 #include <optional>
 
@@ -44,8 +44,8 @@ std::optional<DepartmentRecord> DepartmentRepo::findById(int64_t id) {
 int64_t DepartmentRepo::create(const std::string& name, const std::string& description, int64_t parentId, int64_t createdBy) {
     std::string sql = "INSERT INTO departments (parent_id,name,description,created_by) VALUES (" +
                       std::to_string(parentId) + ",'" +
-                      db::escape(conn_.raw(), name) + "','" +
-                      db::escape(conn_.raw(), description) + "'," +
+                      db::escape(name) + "','" +
+                      db::escape(description) + "'," +
                       std::to_string(createdBy) + ")";
     if (conn_.exec(sql) < 0) return -1;
     return std::stoll(conn_.lastInsertId());
@@ -53,8 +53,8 @@ int64_t DepartmentRepo::create(const std::string& name, const std::string& descr
 
 bool DepartmentRepo::update(int64_t id, const std::string& name, const std::string& description, int64_t parentId) {
     std::string sql = "UPDATE departments SET parent_id=" + std::to_string(parentId) +
-                      ", name='" + db::escape(conn_.raw(), name) +
-                      "', description='" + db::escape(conn_.raw(), description) +
+                      ", name='" + db::escape(name) +
+                      "', description='" + db::escape(description) +
                       "' WHERE id=" + std::to_string(id);
     return conn_.exec(sql) >= 0;
 }

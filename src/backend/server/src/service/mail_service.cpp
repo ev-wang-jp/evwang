@@ -1,4 +1,4 @@
-#include "service/mail_service.h"
+﻿#include "service/mail_service.h"
 
 #include "db/db_util.h"
 #include "repository/user_repo.h"
@@ -11,7 +11,7 @@ MailService::MailService(const Config& cfg, db::Conn& conn) : cfg_(cfg), conn_(c
 bool MailService::mailboxExists(const std::string& account) {
     std::vector<db::Row> rows;
     std::string sql = "SELECT 1 FROM users WHERE account='" +
-                      db::escape(conn_.raw(), account) + "' LIMIT 1";
+                      db::escape(account) + "' LIMIT 1";
     if (!conn_.query(sql, rows)) return false;
     return !rows.empty();
 }
@@ -29,16 +29,16 @@ int64_t MailService::sendInternal(int64_t fromUserId, const std::string& toAccou
     std::string sql =
         "INSERT INTO mails (from_user,to_user,subject,body,folder,state,is_read) VALUES ("
         " (SELECT account FROM users WHERE id=" + std::to_string(fromUserId) + "),'" +
-        db::escape(conn_.raw(), toAccount) + "','" + db::escape(conn_.raw(), subject) + "','" +
-        db::escape(conn_.raw(), body) + "',1,'sent',0)";
+        db::escape(toAccount) + "','" + db::escape(subject) + "','" +
+                      db::escape(body) + "',1,'sent',0)";
     if (conn_.exec(sql) < 0) { err = "db error"; return -1; }
     int64_t sentId = std::stoll(conn_.lastInsertId());
     // 写收件人 inbox
     std::string inbox =
         "INSERT INTO mails (from_user,to_user,subject,body,folder,state,is_read) VALUES ("
         " (SELECT account FROM users WHERE id=" + std::to_string(fromUserId) + "),'" +
-        db::escape(conn_.raw(), toAccount) + "','" + db::escape(conn_.raw(), subject) + "','" +
-        db::escape(conn_.raw(), body) + "',0,'inbox',0)";
+        db::escape(toAccount) + "','" + db::escape(subject) + "','" +
+        db::escape(body) + "',0,'inbox',0)";
     conn_.exec(inbox);
     log::info("mail sent from " + std::to_string(fromUserId) + " to " + toAccount);
     return sentId;
@@ -50,8 +50,8 @@ int64_t MailService::saveDraft(int64_t fromUserId, const std::string& toAccount,
     std::string sql =
         "INSERT INTO mails (from_user,to_user,subject,body,folder,state,is_read) VALUES ("
         " (SELECT account FROM users WHERE id=" + std::to_string(fromUserId) + "),'" +
-        db::escape(conn_.raw(), toAccount) + "','" + db::escape(conn_.raw(), subject) + "','" +
-        db::escape(conn_.raw(), body) + "',3,'draft',0)";
+        db::escape(toAccount) + "','" + db::escape(subject) + "','" +
+        db::escape(body) + "',3,'draft',0)";
     if (conn_.exec(sql) < 0) { err = "db error"; return -1; }
     return std::stoll(conn_.lastInsertId());
 }
@@ -59,9 +59,9 @@ int64_t MailService::saveDraft(int64_t fromUserId, const std::string& toAccount,
 bool MailService::deliverToInbox(const std::string& toAccount, const MailMessage& m) {
     std::string sql =
         "INSERT INTO mails (from_user,to_user,subject,body,folder,state,is_read) VALUES ('" +
-        db::escape(conn_.raw(), m.from_user) + "','" + db::escape(conn_.raw(), toAccount) +
-        "','" + db::escape(conn_.raw(), m.subject) + "','" +
-        db::escape(conn_.raw(), m.body) + "',0,'inbox',0)";
+        db::escape(m.from_user) + "','" + db::escape(toAccount) +
+        "','" + db::escape(m.subject) + "','" +
+        db::escape(m.body) + "',0,'inbox',0)";
     return conn_.exec(sql) >= 0;
 }
 
@@ -75,11 +75,11 @@ std::vector<MailMessage> MailService::list(int64_t userId, const std::string& fo
       acc = rows[0].values[0]; rows.clear(); }
     std::string where;
     if (folder == "sent")
-        where = "from_user='" + db::escape(conn_.raw(), acc) + "' AND folder=1";
+        where = "from_user='" + db::escape(acc) + "' AND folder=1";
     else if (folder == "draft")
-        where = "from_user='" + db::escape(conn_.raw(), acc) + "' AND folder=3";
+        where = "from_user='" + db::escape(acc) + "' AND folder=3";
     else
-        where = "to_user='" + db::escape(conn_.raw(), acc) + "' AND folder=0";
+        where = "to_user='" + db::escape(acc) + "' AND folder=0";
     std::string sql = "SELECT id,from_user,to_user,subject,body,state,is_read,created_at "
                       "FROM mails WHERE " + where + " ORDER BY id DESC LIMIT 500";
     rows.clear();

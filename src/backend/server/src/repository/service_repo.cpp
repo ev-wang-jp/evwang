@@ -1,4 +1,4 @@
-#include "repository/service_repo.h"
+﻿#include "repository/service_repo.h"
 
 #include "db/db_util.h"
 
@@ -16,13 +16,13 @@ int64_t ServiceRepo::create(const ServiceRecord& s) {
     std::string sql =
         "INSERT INTO system_services "
         "(name,description,file_name,file_key,exec_cmd,uploader_id,status) VALUES ('" +
-        db::escape(conn_.raw(), s.name) + "','" +
-        db::escape(conn_.raw(), s.description) + "','" +
-        db::escape(conn_.raw(), s.file_name) + "','" +
-        db::escape(conn_.raw(), s.file_key) + "','" +
-        db::escape(conn_.raw(), s.exec_cmd) + "'," +
+        db::escape(s.name) + "','" +
+        db::escape(s.description) + "','" +
+        db::escape(s.file_name) + "','" +
+        db::escape(s.file_key) + "','" +
+        db::escape(s.exec_cmd) + "'," +
         std::to_string(s.uploader_id) + ",'" +
-        db::escape(conn_.raw(), s.status) + "')";
+        db::escape(s.status) + "')";
     if (conn_.exec(sql) < 0) return -1;
     return (int64_t)std::stoll(conn_.lastInsertId());
 }
@@ -58,7 +58,7 @@ std::optional<ServiceRecord> ServiceRepo::findById(int64_t id) {
 
 std::optional<ServiceRecord> ServiceRepo::findByName(const std::string& name) {
     std::vector<db::Row> rows;
-    if (!conn_.query(std::string(kSel) + "WHERE s.name='" + db::escape(conn_.raw(), name) + "' LIMIT 1", rows) ||
+    if (!conn_.query(std::string(kSel) + "WHERE s.name='" + db::escape(name) + "' LIMIT 1", rows) ||
         rows.empty())
         return std::nullopt;
     return rowToService(rows[0]);
@@ -74,7 +74,7 @@ std::vector<ServiceRecord> ServiceRepo::listAll() {
 
 bool ServiceRepo::updateStatus(int64_t id, const std::string& status, int32_t runPid) {
     std::string sql = "UPDATE system_services SET status='" +
-                      db::escape(conn_.raw(), status) + "', run_pid=" + std::to_string(runPid) +
+                      db::escape(status) + "', run_pid=" + std::to_string(runPid) +
                       " WHERE id=" + std::to_string(id);
     return conn_.exec(sql) >= 0;
 }

@@ -1,4 +1,4 @@
-#include "handler/sys_handler.h"
+﻿#include "handler/sys_handler.h"
 
 #include <cerrno>
 #include <cctype>
@@ -230,8 +230,8 @@ void logActionOn(db::Conn& conn, int64_t sid, int64_t actor, const std::string& 
                  const std::string& detail) {
     std::string sql = "INSERT INTO service_logs (service_id,actor_id,action,detail) VALUES (" +
                       std::to_string(sid) + "," + std::to_string(actor) + ",'" +
-                      db::escape(conn.raw(), action) + "','" +
-                      db::escape(conn.raw(), detail) + "')";
+                      db::escape(action) + "','" +
+                      db::escape(detail) + "')";
     conn.exec(sql);
 }
 

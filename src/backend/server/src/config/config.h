@@ -7,11 +7,7 @@
 namespace evwang {
 
 struct DbConfig {
-    std::string host = "127.0.0.1";
-    int port = 3306;
-    std::string user = "evwang";
-    std::string password;
-    std::string database = "evwang";
+    // 自研单文件表引擎：无外部数据库连接参数（保留空结构以兼容 Conn/Pool 签名）
 };
 
 struct HttpConfig {
@@ -83,7 +79,6 @@ struct Config {
     std::string data_root = "/home/user/data";
     std::string domain = "evwang.com";   // 内网域名
     std::string jwt_secret;                 // 必填，来自环境变量/配置
-    std::string mysql_root_password = "123";      // 仅安装脚本一次性使用（MySQL root）
     std::string admin_password = "Admin@123456";  // 首次 bootstrap 超管 admin 的初始密码
     long jwt_access_ttl = 315360000;             // 秒
     long jwt_refresh_ttl = 315360000;          // 秒

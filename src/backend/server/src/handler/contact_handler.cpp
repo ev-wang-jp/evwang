@@ -1,4 +1,4 @@
-#include "handler/contact_handler.h"
+﻿#include "handler/contact_handler.h"
 
 #include <nlohmann/json.hpp>
 
@@ -51,10 +51,10 @@ http::Response ContactHandler::submit(const http::Request& req, Guard* g) {
 
     std::string sql =
         "INSERT INTO contact_messages (name, contact, subject, content, status) "
-        "VALUES ('" + db::escape(g->conn()->raw(), name) + "','" +
-        db::escape(g->conn()->raw(), contact) + "','" +
-        db::escape(g->conn()->raw(), subject) + "','" +
-        db::escape(g->conn()->raw(), content) + "','new')";
+        "VALUES ('" + db::escape(name) + "','" +
+        db::escape(contact) + "','" +
+        db::escape(subject) + "','" +
+        db::escape(content) + "','new')";
     if (g->conn()->exec(sql) < 0) return guardErr(500, 500, "db error");
 
     json j; j["code"] = 0; j["message"] = "ok"; j["data"] = nullptr;

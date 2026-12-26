@@ -250,7 +250,7 @@ http::Response AuthHandler::refresh(const http::Request& req, AuthContext* ctx) 
     std::vector<db::Row> rows;
     std::string sql =
         "SELECT user_id FROM refresh_tokens WHERE token_hash='" +
-        db::escape(ctx->conn->raw(), hash) + "' AND revoked=0 LIMIT 1";
+        db::escape(hash) + "' AND revoked=0 LIMIT 1";
     if (!ctx->conn->query(sql, rows) || rows.empty()) {
         return errJson(401, 401, "refresh token invalid");
     }
@@ -311,7 +311,7 @@ http::Response AuthHandler::logout(const http::Request& req, AuthContext* ctx) {
     TokenRepo tokens(*ctx->conn);
     std::vector<db::Row> rows;
     std::string sql = "SELECT user_id FROM refresh_tokens WHERE token_hash='" +
-                      db::escape(ctx->conn->raw(), hash) + "' LIMIT 1";
+                      db::escape(hash) + "' LIMIT 1";
     if (ctx->conn->query(sql, rows) && !rows.empty()) {
         int64_t uid = std::stoll(rows[0].values[0]);
         tokens.consumeRefresh(uid, hash, time_util::nowSec());

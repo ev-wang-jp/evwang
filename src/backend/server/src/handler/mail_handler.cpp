@@ -149,7 +149,7 @@ http::Response MailHandler::unreadCount(const http::Request& req, Guard* g) {
     try {
         std::vector<db::Row> rows;
         std::string sql = "SELECT COUNT(*) AS c FROM mails WHERE to_user='" +
-                          db::escape(g->conn()->raw(), acc) +
+                          db::escape(acc) +
                           "' AND folder=0 AND is_read=0";
         if (g->conn()->query(sql, rows) && !rows.empty() && !rows[0].values.empty())
             n = std::atoi(rows[0].values[0].c_str());

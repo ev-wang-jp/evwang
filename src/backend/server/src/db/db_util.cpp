@@ -5,7 +5,7 @@
 
 namespace evwang::db {
 
-std::string escape(MYSQL*, const std::string& s) {
+std::string escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
     for (char c : s) {

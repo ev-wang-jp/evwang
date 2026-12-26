@@ -25,7 +25,7 @@ add_executable(main_server
   src/util/string.cpp
   src/util/time.cpp
   src/util/guard.cpp
-  src/db/mysql_conn.cpp
+  src/db/engine_conn.cpp
   src/db/db_util.cpp
   src/db/engine.cpp
   src/db/runtime.cpp

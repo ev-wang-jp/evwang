@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-#include "db/mysql_conn.h"
+#include "db/engine_conn.h"
 
 namespace evwang {
 

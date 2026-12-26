@@ -5,7 +5,7 @@
 #include <string>
 
 #include "config/config.h"
-#include "db/mysql_conn.h"
+#include "db/engine_conn.h"
 
 namespace evwang {
 

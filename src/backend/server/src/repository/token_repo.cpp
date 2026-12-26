@@ -1,4 +1,4 @@
-#include "repository/token_repo.h"
+﻿#include "repository/token_repo.h"
 
 #include "db/db_util.h"
 #include "util/time.h"
@@ -14,7 +14,7 @@ bool TokenRepo::saveRefresh(int64_t userId, const std::string& hash,
                             const std::string& expiresAt) {
     std::string sql =
         "INSERT INTO refresh_tokens (user_id,token_hash,expires_at) VALUES (" +
-        std::to_string(userId) + ",'" + db::escape(conn_.raw(), hexize(hash)) +
+        std::to_string(userId) + ",'" + db::escape(hexize(hash)) +
         "','" + expiresAt + "')";
     return conn_.exec(sql) >= 0;
 }
@@ -25,7 +25,7 @@ bool TokenRepo::consumeRefresh(int64_t userId, const std::string& hash,
     std::string sql =
         "UPDATE refresh_tokens SET revoked=1 WHERE user_id=" +
         std::to_string(userId) + " AND token_hash='" +
-        db::escape(conn_.raw(), hexize(hash)) +
+        db::escape(hexize(hash)) +
         "' AND revoked=0 AND expires_at>'" + expires + "'";
     int64_t n = conn_.exec(sql);
     return n > 0;
@@ -41,7 +41,7 @@ bool TokenRepo::saveAccess(int64_t userId, const std::string& hash,
                            const std::string& expiresAt) {
     std::string sql =
         "INSERT INTO access_tokens (user_id,token_hash,expires_at) VALUES (" +
-        std::to_string(userId) + ",'" + db::escape(conn_.raw(), hexize(hash)) +
+        std::to_string(userId) + ",'" + db::escape(hexize(hash)) +
         "','" + expiresAt + "')";
     return conn_.exec(sql) >= 0;
 }
