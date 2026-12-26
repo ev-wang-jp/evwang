@@ -66,9 +66,9 @@ int authenticateUser(const http::Request& req) {
     if (authIt == req.headers.end()) return -1;
     std::string token = authIt->second;
     if (token.substr(0, 7) == "Bearer ") token = token.substr(7);
-    auto claims = g_jwt->parse(token);
-    if (!claims.valid) return -1;
-    try { return std::stoi(claims.sub); } catch (...) { return -1; }
+    auth::JwtClaims claims;
+    if (!g_jwt->verify(token, claims)) return -1;
+    try { return std::stoi(claims.uid); } catch (...) { return -1; }
 }
 
 http::Response badJson(int code, const char* msg) {
